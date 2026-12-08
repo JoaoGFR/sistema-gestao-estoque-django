@@ -23,6 +23,14 @@
         </div>
     </div>
 
+    {% if preload_orcamento %}
+        <div class="alert alert-info shadow-sm mb-3" role="status">
+            <i class="bi bi-file-earmark-text me-2"></i>
+            Convertendo o orçamento <strong>{{ preload_orcamento.codigo }}</strong> em venda. Escolha a forma de pagamento e finalize.
+            O estoque só é baixado ao finalizar a venda (lote automático por validade/entrada).
+        </div>
+    {% endif %}
+
     {% if error_message %}
         <div class="alert alert-danger alert-dismissible fade show shadow-sm mb-3" role="alert">
             <i class="bi bi-exclamation-triangle-fill me-2"></i> {{ error_message }}
@@ -166,6 +174,7 @@
                     <form method="POST" id="formVenda">
                         {% csrf_token %}
                         <input type="hidden" name="itens_json" id="itens_json">
+                        {% if preload_orcamento %}<input type="hidden" name="orcamento_id" value="{{ preload_orcamento.orcamento_id }}">{% endif %}
 
                         <!-- Cliente e Alerta de Limite com Modal Pop-up -->
                         <div class="mb-3">
@@ -520,6 +529,8 @@
     </div>
 
 </div>
+
+{% if preload_orcamento %}{{ preload_orcamento|json_script:"preload-orcamento-data" }}{% endif %}
 
 <!-- SCRIPT DO TERMINAL DE VENDAS -->
 <script>
@@ -2052,6 +2063,55 @@ document.addEventListener('DOMContentLoaded', function () {
     // Se já havia cliente ou produto selecionado, renderiza o card
     atualizarCardProduto();
     atualizarCardCliente();
+
+    // =========================================================================
+    // PRÉ-CARGA DO ORÇAMENTO (conversão de orçamento em venda)
+    // Dados vêm de json_script (nunca interpolados em JS). Itens entram sem lote
+    // ("Automático"), então o servidor baixa por FEFO/FIFO como em qualquer venda.
+    // =========================================================================
+    (function preCarregarOrcamento() {
+        const elDados = document.getElementById('preload-orcamento-data');
+        if (!elDados) return;
+
+        let dados = null;
+        try { dados = JSON.parse(elDados.textContent); } catch (e) { return; }
+        if (!dados || !Array.isArray(dados.itens) || dados.itens.length === 0) return;
+
+        const escHtml = (s) => String(s)
+            .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+
+        dados.itens.forEach(function (it) {
+            const qtd = parseInt(it.quantidade, 10);
+            const preco = parseFloat(it.preco_unitario);
+            if (!it.produto_id || !qtd || qtd <= 0 || isNaN(preco) || preco < 0) return;
+            carrinho.push({
+                produto_id: parseInt(it.produto_id, 10),
+                produto_nome: escHtml(it.produto_nome || 'Produto'),
+                lote_id: null,
+                lote_texto: 'Automático',
+                quantidade: qtd,
+                preco_unitario: preco,
+                subtotal: parseFloat((qtd * preco).toFixed(2))
+            });
+        });
+
+        inputDesconto.value = (parseFloat(dados.desconto) || 0).toFixed(2);
+        inputValorAdicional.value = (parseFloat(dados.valor_adicional) || 0).toFixed(2);
+        inputDescricaoAdicional.value = dados.descricao_adicional || '';
+        const campoObs = document.getElementById('inputObservacoes');
+        if (campoObs) campoObs.value = dados.observacoes || '';
+
+        if (dados.cliente_id) {
+            selCliente.value = String(dados.cliente_id);
+            if (selCliente.value) {
+                selCliente.dispatchEvent(new Event('change'));
+                atualizarCardCliente();
+            }
+        }
+
+        atualizarInterfaceCarrinho();
+    })();
 });
 </script>
 

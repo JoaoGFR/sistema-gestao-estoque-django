@@ -1,0 +1,294 @@
+{% extends 'estoque/base.html' %}
+
+{% block content %}
+<div class="container-fluid py-2">
+
+    <div class="d-flex flex-wrap justify-content-between align-items-center mb-4 pb-2 border-bottom">
+        <div>
+            <nav aria-label="breadcrumb">
+                <ol class="breadcrumb mb-1">
+                    <li class="breadcrumb-item"><a href="{% url 'lista_orcamentos' %}" class="text-decoration-none">Orçamentos</a></li>
+                    <li class="breadcrumb-item active" aria-current="page">{% if modo == 'editar' %}Editar {{ orcamento.codigo }}{% else %}Novo{% endif %}</li>
+                </ol>
+            </nav>
+            <h2 class="h3 fw-bold mb-0 text-dark d-flex align-items-center gap-2">
+                <i class="bi bi-file-earmark-plus text-primary"></i>
+                {% if modo == 'editar' %}Editar Orçamento {{ orcamento.codigo }}{% else %}Novo Orçamento{% endif %}
+            </h2>
+        </div>
+    </div>
+
+    {% if erro %}
+    <div class="alert alert-danger"><i class="bi bi-exclamation-octagon me-1"></i> {{ erro }}</div>
+    {% endif %}
+    <div id="erroJs" class="alert alert-danger d-none"></div>
+
+    <form method="post" id="formOrcamento" novalidate>
+        {% csrf_token %}
+        <input type="hidden" name="itens_json" id="itensJson">
+
+        <div class="row g-3">
+            <div class="col-12 col-lg-7">
+                <div class="card border-0 shadow-sm rounded-3 mb-3">
+                    <div class="card-body">
+                        <h5 class="fw-bold mb-3">Cliente e validade</h5>
+                        <div class="row g-3">
+                            <div class="col-12 col-md-6">
+                                <label for="selCliente" class="form-label small text-muted mb-1">Cliente cadastrado (opcional)</label>
+                                <select name="cliente_id" id="selCliente" class="form-select">
+                                    <option value="">Sem cadastro / consumidor final</option>
+                                    {% for c in clientes %}
+                                    <option value="{{ c.pk }}">{{ c.nome }}{% if not c.ativo %} (inativo){% endif %}</option>
+                                    {% endfor %}
+                                </select>
+                            </div>
+                            <div class="col-12 col-md-6">
+                                <label for="inpNomeAvulso" class="form-label small text-muted mb-1">Ou nome do cliente (avulso)</label>
+                                <input type="text" name="cliente_nome_avulso" id="inpNomeAvulso" class="form-control" maxlength="150" placeholder="Ex.: João da Silva">
+                            </div>
+                            <div class="col-12 col-md-6">
+                                <label for="inpValidade" class="form-label small text-muted mb-1">Válido até</label>
+                                <input type="date" name="validade_ate" id="inpValidade" class="form-control" {% if modo != 'editar' %}min="{{ hoje|date:'Y-m-d' }}"{% endif %}>
+                                <div class="form-text">{% if modo == 'editar' %}Vazio = sem prazo de validade.{% else %}Vazio = 7 dias a partir de hoje.{% endif %}</div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="card border-0 shadow-sm rounded-3">
+                    <div class="card-body">
+                        <h5 class="fw-bold mb-3">Itens</h5>
+                        <div class="row g-2 align-items-end mb-3">
+                            <div class="col-12 col-md-6">
+                                <label for="selProduto" class="form-label small text-muted mb-1">Produto</label>
+                                <select id="selProduto" class="form-select" placeholder="Buscar produto..."></select>
+                            </div>
+                            <div class="col-4 col-md-2">
+                                <label for="inpQtd" class="form-label small text-muted mb-1">Qtd</label>
+                                <input type="number" id="inpQtd" class="form-control" min="1" step="1" value="1">
+                            </div>
+                            <div class="col-5 col-md-2">
+                                <label for="inpPreco" class="form-label small text-muted mb-1">Preço (R$)</label>
+                                <input type="number" id="inpPreco" class="form-control" min="0" step="0.01" value="0.00">
+                            </div>
+                            <div class="col-3 col-md-2 d-grid">
+                                <button type="button" id="btnAdicionar" class="btn btn-primary"><i class="bi bi-plus-lg"></i></button>
+                            </div>
+                        </div>
+
+                        <div class="table-responsive">
+                            <table class="table align-middle mb-0">
+                                <thead class="table-light">
+                                    <tr><th>Produto</th><th style="width:110px">Qtd</th><th style="width:140px">Preço unit.</th><th class="text-end" style="width:130px">Subtotal</th><th style="width:50px"></th></tr>
+                                </thead>
+                                <tbody id="corpoItens"></tbody>
+                            </table>
+                        </div>
+                        <div id="vazioItens" class="text-center text-muted py-3">Nenhum produto adicionado.</div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="col-12 col-lg-5">
+                <div class="card border-0 shadow-sm rounded-3 mb-3">
+                    <div class="card-body">
+                        <h5 class="fw-bold mb-3">Valores</h5>
+                        <div class="d-flex justify-content-between mb-2"><span class="text-muted">Subtotal</span><strong id="txtSubtotal">R$ 0,00</strong></div>
+                        <div class="mb-2">
+                            <label for="inpDesconto" class="form-label small text-muted mb-1">Desconto (R$)</label>
+                            <input type="number" name="desconto" id="inpDesconto" class="form-control" min="0" step="0.01" value="0.00">
+                        </div>
+                        <div class="row g-2 mb-2">
+                            <div class="col-5">
+                                <label for="inpAdicional" class="form-label small text-muted mb-1">Acréscimo (R$)</label>
+                                <input type="number" name="valor_adicional" id="inpAdicional" class="form-control" min="0" step="0.01" value="0.00">
+                            </div>
+                            <div class="col-7">
+                                <label for="inpDescAdicional" class="form-label small text-muted mb-1">Descrição do acréscimo</label>
+                                <input type="text" name="descricao_adicional" id="inpDescAdicional" class="form-control" maxlength="100" placeholder="Ex.: Frete">
+                            </div>
+                        </div>
+                        <hr>
+                        <div class="d-flex justify-content-between align-items-center">
+                            <span class="fw-bold">Total</span>
+                            <span class="fs-4 fw-bold text-success" id="txtTotal">R$ 0,00</span>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="card border-0 shadow-sm rounded-3 mb-3">
+                    <div class="card-body">
+                        <label for="inpObs" class="form-label small text-muted mb-1">Observações</label>
+                        <textarea name="observacoes" id="inpObs" class="form-control" rows="3" maxlength="2000" placeholder="Condições, prazo de entrega, etc."></textarea>
+                    </div>
+                </div>
+
+                <div class="d-grid gap-2">
+                    <button type="submit" class="btn btn-success btn-lg fw-semibold"><i class="bi bi-save me-1"></i> Salvar orçamento</button>
+                    <a href="{% if modo == 'editar' %}{% url 'detalhe_orcamento' orcamento.pk %}{% else %}{% url 'lista_orcamentos' %}{% endif %}" class="btn btn-outline-secondary">Cancelar</a>
+                </div>
+                <p class="small text-muted mt-2 mb-0">Salvar um orçamento não baixa estoque nem gera cobrança.</p>
+            </div>
+        </div>
+    </form>
+</div>
+
+{{ produtos_json|json_script:"produtos-data" }}
+{{ estado_json|json_script:"estado-data" }}
+
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+    const produtos = JSON.parse(document.getElementById('produtos-data').textContent);
+    const estado = JSON.parse(document.getElementById('estado-data').textContent);
+    const porId = {};
+    produtos.forEach(p => { porId[String(p.id)] = p; });
+
+    const $ = id => document.getElementById(id);
+    const selCliente = $('selCliente'), inpNomeAvulso = $('inpNomeAvulso'), inpValidade = $('inpValidade');
+    const selProduto = $('selProduto'), inpQtd = $('inpQtd'), inpPreco = $('inpPreco');
+    const inpDesconto = $('inpDesconto'), inpAdicional = $('inpAdicional'), inpDescAdicional = $('inpDescAdicional');
+    const inpObs = $('inpObs'), corpo = $('corpoItens'), vazio = $('vazioItens');
+    const erroJs = $('erroJs');
+
+    const brl = v => 'R$ ' + (Number(v) || 0).toLocaleString('pt-BR', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+    const arred = v => Math.round((Number(v) || 0) * 100) / 100;
+    const mostrarErro = msg => { erroJs.textContent = msg; erroJs.classList.remove('d-none'); window.scrollTo({top: 0, behavior: 'smooth'}); };
+    const limparErro = () => erroJs.classList.add('d-none');
+
+    // Estado inicial (edição ou repovoamento após erro de validação)
+    selCliente.value = estado.cliente_id || '';
+    inpNomeAvulso.value = estado.cliente_nome_avulso || '';
+    inpValidade.value = estado.validade_ate || '';
+    inpDesconto.value = estado.desconto || '0.00';
+    inpAdicional.value = estado.valor_adicional || '0.00';
+    inpDescAdicional.value = estado.descricao_adicional || '';
+    inpObs.value = estado.observacoes || '';
+
+    let itens = (estado.itens || []).map(i => ({
+        produto_id: i.produto_id,
+        nome: i.nome || '',
+        quantidade: parseInt(i.quantidade, 10) || 1,
+        preco_unitario: arred(i.preco_unitario)
+    }));
+
+    // Opções do seletor de produtos (textContent evita injeção de HTML)
+    const optVazia = document.createElement('option');
+    optVazia.value = ''; optVazia.textContent = 'Selecione um produto';
+    selProduto.appendChild(optVazia);
+    produtos.forEach(p => {
+        const o = document.createElement('option');
+        o.value = p.id;
+        o.textContent = p.nome + (p.sku ? ' (' + p.sku + ')' : '');
+        selProduto.appendChild(o);
+    });
+    if (window.TomSelect) { new TomSelect(selProduto, {maxOptions: 200}); }
+
+    selProduto.addEventListener('change', function () {
+        const p = porId[this.value];
+        if (p) { inpPreco.value = arred(p.preco_venda).toFixed(2); }
+    });
+
+    selCliente.addEventListener('change', function () {
+        inpNomeAvulso.disabled = !!this.value;
+        if (this.value) { inpNomeAvulso.value = ''; }
+    });
+    inpNomeAvulso.disabled = !!selCliente.value;
+
+    function subtotal() { return itens.reduce((a, i) => a + arred(i.quantidade * i.preco_unitario), 0); }
+
+    function recalcular() {
+        const sub = arred(subtotal());
+        const desc = Math.max(0, arred(inpDesconto.value));
+        const adic = Math.max(0, arred(inpAdicional.value));
+        $('txtSubtotal').textContent = brl(sub);
+        $('txtTotal').textContent = brl(Math.max(0, sub - desc + adic));
+    }
+
+    function celula(tr, classe) {
+        const td = document.createElement('td');
+        if (classe) { td.className = classe; }
+        tr.appendChild(td);
+        return td;
+    }
+
+    function desenhar() {
+        corpo.textContent = '';
+        vazio.classList.toggle('d-none', itens.length > 0);
+        itens.forEach((it, idx) => {
+            const tr = document.createElement('tr');
+            celula(tr).textContent = it.nome;
+
+            const inQtd = document.createElement('input');
+            inQtd.type = 'number'; inQtd.min = '1'; inQtd.step = '1'; inQtd.className = 'form-control form-control-sm';
+            inQtd.value = it.quantidade;
+            celula(tr).appendChild(inQtd);
+
+            const inPreco = document.createElement('input');
+            inPreco.type = 'number'; inPreco.min = '0'; inPreco.step = '0.01'; inPreco.className = 'form-control form-control-sm';
+            inPreco.value = it.preco_unitario.toFixed(2);
+            celula(tr).appendChild(inPreco);
+
+            const tdSub = celula(tr, 'text-end fw-semibold');
+            tdSub.textContent = brl(it.quantidade * it.preco_unitario);
+
+            const btn = document.createElement('button');
+            btn.type = 'button'; btn.className = 'btn btn-sm btn-outline-danger';
+            btn.title = 'Remover';
+            const ic = document.createElement('i'); ic.className = 'bi bi-trash';
+            btn.appendChild(ic);
+            btn.addEventListener('click', () => { itens.splice(idx, 1); desenhar(); });
+            celula(tr).appendChild(btn);
+
+            const atualizar = () => {
+                it.quantidade = Math.max(1, parseInt(inQtd.value, 10) || 1);
+                it.preco_unitario = Math.max(0, arred(inPreco.value));
+                tdSub.textContent = brl(it.quantidade * it.preco_unitario);
+                recalcular();
+            };
+            inQtd.addEventListener('input', atualizar);
+            inPreco.addEventListener('input', atualizar);
+            corpo.appendChild(tr);
+        });
+        recalcular();
+    }
+
+    $('btnAdicionar').addEventListener('click', function () {
+        limparErro();
+        const p = porId[selProduto.value];
+        if (!p) { mostrarErro('Selecione um produto antes de adicionar.'); return; }
+        const qtd = parseInt(inpQtd.value, 10);
+        const preco = arred(inpPreco.value);
+        if (!qtd || qtd < 1) { mostrarErro('Informe uma quantidade inteira maior que zero.'); return; }
+        if (preco < 0) { mostrarErro('O preço não pode ser negativo.'); return; }
+        itens.push({produto_id: p.id, nome: p.nome, quantidade: qtd, preco_unitario: preco});
+        inpQtd.value = 1;
+        desenhar();
+    });
+
+    inpDesconto.addEventListener('input', recalcular);
+    inpAdicional.addEventListener('input', recalcular);
+
+    $('formOrcamento').addEventListener('submit', function (e) {
+        limparErro();
+        if (itens.length === 0) {
+            e.preventDefault();
+            mostrarErro('Adicione ao menos um produto ao orçamento.');
+            return;
+        }
+        if (arred(inpDesconto.value) > arred(subtotal())) {
+            e.preventDefault();
+            mostrarErro('O desconto não pode ser maior que o subtotal.');
+            return;
+        }
+        $('itensJson').value = JSON.stringify(itens.map(i => ({
+            produto_id: i.produto_id,
+            nome: i.nome,
+            quantidade: i.quantidade,
+            preco_unitario: i.preco_unitario.toFixed(2)
+        })));
+    });
+
+    desenhar();
+});
+</script>
+{% endblock %}

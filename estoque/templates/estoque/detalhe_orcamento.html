@@ -1,0 +1,122 @@
+{% extends 'estoque/base.html' %}
+
+{% block content %}
+<div class="container-fluid py-2">
+
+    <div class="d-flex flex-wrap justify-content-between align-items-center mb-4 pb-2 border-bottom">
+        <div>
+            <nav aria-label="breadcrumb">
+                <ol class="breadcrumb mb-1">
+                    <li class="breadcrumb-item"><a href="{% url 'lista_orcamentos' %}" class="text-decoration-none">Orçamentos</a></li>
+                    <li class="breadcrumb-item active" aria-current="page">{{ orcamento.codigo }}</li>
+                </ol>
+            </nav>
+            <h2 class="h3 fw-bold mb-0 text-dark d-flex align-items-center gap-2">
+                <i class="bi bi-file-earmark-text text-primary"></i> Orçamento {{ orcamento.codigo }}
+                {% if orcamento.status == 'ABERTO' and orcamento.esta_expirado or orcamento.status == 'EXPIRADO' %}
+                    <span class="badge bg-warning text-dark fs-6">Expirado</span>
+                {% elif orcamento.status == 'ABERTO' %}
+                    <span class="badge bg-primary fs-6">Em aberto</span>
+                {% elif orcamento.status == 'CONVERTIDO' %}
+                    <span class="badge bg-success fs-6">Convertido em venda</span>
+                {% else %}
+                    <span class="badge bg-secondary fs-6">Cancelado</span>
+                {% endif %}
+            </h2>
+        </div>
+        <div class="d-flex flex-wrap gap-2 mt-2 mt-md-0">
+            {% if orcamento.pode_editar and pode_gerir %}
+            <a href="{% url 'editar_orcamento' orcamento.pk %}" class="btn btn-warning shadow-sm"><i class="bi bi-pencil-fill me-1"></i> Editar</a>
+            {% endif %}
+            {% if orcamento.status == 'ABERTO' and pode_gerir %}
+            <a href="{% url 'registrar_venda' %}?orcamento={{ orcamento.pk }}" class="btn btn-success shadow-sm"><i class="bi bi-cart-check me-1"></i> Converter em venda</a>
+            {% endif %}
+            <a href="{% url 'imprimir_orcamento' orcamento.pk %}" target="_blank" rel="noopener" class="btn btn-outline-primary shadow-sm"><i class="bi bi-printer me-1"></i> Imprimir</a>
+            <a href="{% url 'imprimir_orcamento' orcamento.pk %}?modo=pdf" target="_blank" rel="noopener" class="btn btn-outline-danger shadow-sm"><i class="bi bi-file-earmark-pdf me-1"></i> Gerar PDF</a>
+            {% if pode_cancelar %}
+            <form action="{% url 'cancelar_orcamento' orcamento.pk %}" method="post" class="d-inline" onsubmit="return confirm('Cancelar este orçamento? Esta ação não pode ser desfeita.');">
+                {% csrf_token %}
+                <button type="submit" class="btn btn-outline-secondary shadow-sm"><i class="bi bi-x-circle me-1"></i> Cancelar</button>
+            </form>
+            {% endif %}
+        </div>
+    </div>
+
+    {% if orcamento.status == 'ABERTO' and orcamento.esta_expirado %}
+    <div class="alert alert-warning d-flex flex-wrap align-items-center justify-content-between gap-2">
+        <div>
+            <i class="bi bi-exclamation-triangle me-1"></i>
+            Este orçamento passou da validade e não pode ser editado
+            {% if pode_gerir %}até que a validade seja renovada. Ele ainda pode ser convertido em venda.{% else %}. Somente o administrador ou quem o criou pode renová-lo.{% endif %}
+        </div>
+        {% if pode_gerir %}
+        <form action="{% url 'renovar_orcamento' orcamento.pk %}" method="post" class="d-flex flex-wrap align-items-center gap-2">
+            {% csrf_token %}
+            <label for="renovarValidade" class="small mb-0">Nova validade</label>
+            <input type="date" id="renovarValidade" name="validade_ate" class="form-control form-control-sm w-auto" aria-describedby="renovarAjuda">
+            <button type="submit" class="btn btn-sm btn-warning shadow-sm"><i class="bi bi-arrow-repeat me-1"></i> Renovar validade</button>
+            <span id="renovarAjuda" class="small text-muted">Em branco = 7 dias a partir de hoje.</span>
+        </form>
+        {% endif %}
+    </div>
+    {% endif %}
+
+    <div class="row g-3">
+        <div class="col-12 col-lg-4">
+            <div class="card border-0 shadow-sm rounded-3 h-100">
+                <div class="card-body">
+                    <h5 class="card-title fw-bold mb-3">Dados</h5>
+                    <dl class="row mb-0 small">
+                        <dt class="col-5 text-muted">Cliente</dt><dd class="col-7">{{ orcamento.nome_cliente_exibicao }}</dd>
+                        <dt class="col-5 text-muted">Criado em</dt><dd class="col-7">{{ orcamento.data_criacao|date:"d/m/Y H:i" }}</dd>
+                        <dt class="col-5 text-muted">Atualizado</dt><dd class="col-7">{{ orcamento.data_atualizacao|date:"d/m/Y H:i" }}</dd>
+                        <dt class="col-5 text-muted">Válido até</dt><dd class="col-7">{% if orcamento.validade_ate %}{{ orcamento.validade_ate|date:"d/m/Y" }}{% else %}Sem prazo{% endif %}</dd>
+                        <dt class="col-5 text-muted">Vendedor</dt><dd class="col-7">{{ orcamento.usuario.get_full_name|default:orcamento.usuario.username|default:"-" }}</dd>
+                        {% if orcamento.venda %}
+                        <dt class="col-5 text-muted">Venda</dt><dd class="col-7"><a href="{% url 'detalhe_venda' orcamento.venda.pk %}">{{ orcamento.venda.codigo_venda }}</a></dd>
+                        {% endif %}
+                    </dl>
+                    {% if orcamento.observacoes %}
+                    <hr>
+                    <div class="small text-muted mb-1">Observações</div>
+                    <div class="small">{{ orcamento.observacoes|linebreaksbr }}</div>
+                    {% endif %}
+                </div>
+            </div>
+        </div>
+
+        <div class="col-12 col-lg-8">
+            <div class="card border-0 shadow-sm rounded-3">
+                <div class="table-responsive">
+                    <table class="table align-middle mb-0">
+                        <thead class="table-light">
+                            <tr><th>Produto</th><th class="text-end">Qtd</th><th class="text-end">Preço unit.</th><th class="text-end">Subtotal</th></tr>
+                        </thead>
+                        <tbody>
+                            {% for item in itens %}
+                            <tr>
+                                <td>{{ item.nome_exibicao }}</td>
+                                <td class="text-end">{{ item.quantidade }}</td>
+                                <td class="text-end">R$ {{ item.preco_unitario|floatformat:"2g" }}</td>
+                                <td class="text-end">R$ {{ item.subtotal|floatformat:"2g" }}</td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                        <tfoot>
+                            <tr><td colspan="3" class="text-end text-muted">Subtotal</td><td class="text-end">R$ {{ orcamento.valor_subtotal|floatformat:"2g" }}</td></tr>
+                            {% if orcamento.desconto > 0 %}
+                            <tr><td colspan="3" class="text-end text-muted">Desconto</td><td class="text-end text-danger">- R$ {{ orcamento.desconto|floatformat:"2g" }}</td></tr>
+                            {% endif %}
+                            {% if orcamento.valor_adicional > 0 %}
+                            <tr><td colspan="3" class="text-end text-muted">{{ orcamento.descricao_adicional|default:"Acréscimo" }}</td><td class="text-end">+ R$ {{ orcamento.valor_adicional|floatformat:"2g" }}</td></tr>
+                            {% endif %}
+                            <tr class="table-light"><td colspan="3" class="text-end fw-bold">Total</td><td class="text-end fw-bold fs-5">R$ {{ orcamento.valor_total|floatformat:"2g" }}</td></tr>
+                        </tfoot>
+                    </table>
+                </div>
+            </div>
+            <p class="small text-muted mt-2 mb-0">Orçamento não reserva estoque. A disponibilidade é conferida somente na hora da venda.</p>
+        </div>
+    </div>
+</div>
+{% endblock %}

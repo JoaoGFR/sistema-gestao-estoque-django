@@ -518,8 +518,31 @@ def alternar_status_produto(request, pk):
 @login_required
 def lista_lotes(request):
     empresa = get_empresa_usuario(request.user)
-    lotes = Lote.objects.filter(produto__empresa=empresa).order_by('-data_entrada')
-    return render(request, 'estoque/lista_lotes.html', {'lotes': lotes})
+    query = request.GET.get('q', '').strip()
+
+    lotes = Lote.objects.filter(produto__empresa=empresa).select_related('produto')
+
+    if query:
+        lotes = lotes.filter(
+            Q(produto__nome__icontains=query) |
+            Q(produto__sku__icontains=query) |
+            Q(produto__ean__icontains=query) |
+            Q(numero_lote__icontains=query) |
+            Q(fornecedor__icontains=query) |
+            Q(numero_nota_fiscal__icontains=query)
+        )
+
+    lotes = lotes.order_by('-data_entrada', '-pk')
+
+    # Paginação (20 itens por página)
+    paginator = Paginator(lotes, 20)
+    page_obj = paginator.get_page(request.GET.get('page'))
+
+    return render(request, 'estoque/lista_lotes.html', {
+        'page_obj': page_obj,
+        'query': query,
+        'total_resultados': paginator.count,
+    })
 
 @login_required
 def entrada_estoque(request):
@@ -3474,6 +3497,8 @@ def registrar_venda(request):
         valor_adicional_str = request.POST.get('valor_adicional', '0').replace(',', '.')
         descricao_adicional = request.POST.get('descricao_adicional', '').strip()
         observacoes = request.POST.get('observacoes', '').strip()
+        # Conversão de Orçamento em Venda: id do orçamento de origem (opcional)
+        orcamento_origem_raw = (request.POST.get('orcamento_id') or '').strip()
 
         # Parâmetros de Crediário
         num_parcelas = int(request.POST.get('num_parcelas', 1) or 1)
@@ -3929,6 +3954,34 @@ def registrar_venda(request):
                                 observacoes=ch_data['observacoes']
                             )
 
+                    # --- Conversão de Orçamento em Venda ---
+                    # Mesma transação da venda: se qualquer coisa falhar (inclusive orçamento que
+                    # deixou de estar ABERTO), tudo é revertido e o estoque não é baixado.
+                    if orcamento_origem_raw:
+                        try:
+                            orcamento_origem_pk = int(orcamento_origem_raw)
+                        except (TypeError, ValueError):
+                            raise ValueError("Orçamento de origem inválido. Reabra o orçamento e tente novamente.")
+                        orcamento_origem = Orcamento.objects.select_for_update().filter(
+                            pk=orcamento_origem_pk, empresa=empresa
+                        ).first()
+                        if not orcamento_origem:
+                            raise ValueError("O orçamento de origem não foi encontrado. Nenhuma venda foi registrada.")
+                        if not _pode_gerir_orcamento(request.user, orcamento_origem):
+                            raise ValueError(
+                                f"Você não tem permissão para converter o orçamento {orcamento_origem.codigo}: "
+                                f"somente o administrador ou quem o criou. Nenhuma venda foi registrada."
+                            )
+                        if orcamento_origem.status != 'ABERTO':
+                            raise ValueError(
+                                f"O orçamento {orcamento_origem.codigo} não está mais em aberto "
+                                f"({orcamento_origem.get_status_display()}) e não pode ser convertido. "
+                                f"Nenhuma venda foi registrada."
+                            )
+                        orcamento_origem.status = 'CONVERTIDO'
+                        orcamento_origem.venda = venda
+                        orcamento_origem.save(update_fields=['status', 'venda', 'data_atualizacao'])
+
                     messages.success(request, f"Venda {codigo_venda} registrada com sucesso! Total: R$ {valor_total:.2f}")
                     return redirect('detalhe_venda', pk=venda.pk)
 
@@ -3944,10 +3997,19 @@ def registrar_venda(request):
     primeiro_venc_padrao = (hoje + timedelta(days=30)).strftime('%Y-%m-%d')
     data_cheque_padrao = (hoje + timedelta(days=30)).strftime('%Y-%m-%d')
 
+    # Pré-carga a partir de um orçamento (GET ?orcamento=<id> ou re-render de um POST com erro)
+    preload_orcamento = None
+    orcamento_origem_ctx = request.POST.get('orcamento_id') if request.method == 'POST' else request.GET.get('orcamento')
+    if orcamento_origem_ctx:
+        preload_orcamento = _preparar_preload_orcamento(
+            request, empresa, orcamento_origem_ctx, estrito=(request.method != 'POST')
+        )
+
     return render(request, 'estoque/form_venda.html', {
         'produtos': produtos,
         'clientes': clientes,
         'error_message': error_message,
+        'preload_orcamento': preload_orcamento,
         'primeiro_venc_padrao': primeiro_venc_padrao,
         'data_cheque_padrao': data_cheque_padrao,
         'hoje': hoje.strftime('%Y-%m-%d'),
@@ -4305,7 +4367,20 @@ def cancelar_venda(request, pk):
             venda.status_pagamento = 'CANCELADO'
             venda.save()
 
-            messages.success(request, f"Venda {venda.codigo_venda} cancelada e mercadorias estornadas ao estoque com sucesso.")
+            # 4. Se a venda nasceu de um orçamento, reabre o orçamento para poder ser convertido de novo.
+            # Mesma transação do estorno: se algo acima falhar, o orçamento continua CONVERTIDO.
+            orcamento_reaberto = Orcamento.objects.select_for_update().filter(
+                venda=venda, empresa=empresa, status='CONVERTIDO'
+            ).first()
+            if orcamento_reaberto:
+                orcamento_reaberto.status = 'ABERTO'
+                orcamento_reaberto.venda = None
+                orcamento_reaberto.save(update_fields=['status', 'venda', 'data_atualizacao'])
+
+            msg_cancelamento = f"Venda {venda.codigo_venda} cancelada e mercadorias estornadas ao estoque com sucesso."
+            if orcamento_reaberto:
+                msg_cancelamento += f" O orçamento {orcamento_reaberto.codigo} foi reaberto e pode ser convertido novamente."
+            messages.success(request, msg_cancelamento)
 
     return redirect('detalhe_venda', pk=pk)
 
@@ -5201,3 +5276,650 @@ def iniciar_checkout_teste_superadmin(request):
     return redirect(resultado['init_point'])
 
 
+
+
+# =============================================================================
+# 15. ORÇAMENTOS / PRÉ-VENDA
+# Orçamento NÃO baixa estoque nem gera financeiro; só vira venda pelo PDV.
+# =============================================================================
+from django.views.decorators.http import require_POST
+from .models import Orcamento, ItemOrcamento
+
+_LIMITE_VALOR_ORCAMENTO = Decimal('99999999.99')   # max_digits=10, decimal_places=2
+_LIMITE_QTD_ORCAMENTO = 1000000
+
+
+def _decimal_orcamento(valor, nome_campo):
+    """Converte texto/número para Decimal finito. Nunca usa float. Aceita vírgula."""
+    texto = str(valor if valor is not None else '').strip().replace(',', '.')
+    if not texto:
+        return Decimal('0.00')
+    # [SEGURANÇA] Texto longo demais nunca é um valor monetário legítimo.
+    if len(texto) > 40:
+        raise ValueError(f"Valor inválido em '{nome_campo}'.")
+    try:
+        numero = Decimal(texto)
+    except (InvalidOperation, ValueError):
+        raise ValueError(f"Valor inválido em '{nome_campo}'.")
+    if not numero.is_finite():
+        raise ValueError(f"Valor inválido em '{nome_campo}'.")
+    # [SEGURANÇA] Limite ANTES do quantize: números como 1e30 estouram a precisão
+    # do Decimal (InvalidOperation) e os campos do banco têm max_digits=10.
+    # copy_abs() não arredonda pelo contexto; abs() levanta decimal.Overflow com 1e999999999.
+    if numero.copy_abs() > _LIMITE_VALOR_ORCAMENTO:
+        raise ValueError(f"Valor muito alto em '{nome_campo}'.")
+    try:
+        return numero.quantize(Decimal('0.01'))
+    except InvalidOperation:
+        raise ValueError(f"Valor inválido em '{nome_campo}'.")
+
+
+def _parse_produto_id_orcamento(valor):
+    """
+    [SEGURANÇA] Converte o produto_id do JSON em int positivo, sem 500.
+    Aceita int (não bool), float inteiro finito e string só de dígitos ASCII.
+    """
+    if isinstance(valor, bool):
+        raise ValueError("Produto inválido na lista de itens.")
+    if isinstance(valor, int):
+        numero = valor
+    elif isinstance(valor, float):
+        if not valor.is_integer():   # False para inf e nan
+            raise ValueError("Produto inválido na lista de itens.")
+        numero = int(valor)
+    elif isinstance(valor, str):
+        texto = valor.strip()
+        if not texto or len(texto) > 18 or not (texto.isascii() and texto.isdigit()):
+            raise ValueError("Produto inválido na lista de itens.")
+        numero = int(texto)
+    else:
+        raise ValueError("Produto inválido na lista de itens.")
+    if numero <= 0 or numero > 9223372036854775807:
+        raise ValueError("Produto inválido na lista de itens.")
+    return numero
+
+
+def _pode_gerir_orcamento(user, orcamento):
+    """[SEGURANÇA] Gerir (editar, converter, renovar, cancelar): dono da empresa, quem criou o orçamento ou superusuário."""
+    if user.is_superuser:
+        return True
+    perfil = getattr(user, 'userprofile', None)
+    if perfil and perfil.e_dono:
+        return True
+    return orcamento.usuario_id is not None and orcamento.usuario_id == user.id
+
+
+def _validar_dados_orcamento(request, empresa, validade_atual=None, edicao=False):
+    """
+    Lê e valida o POST do formulário de orçamento.
+    Retorna (dados, itens_validados). Levanta ValueError com mensagem amigável.
+    """
+    from datetime import datetime as _dt
+    import json as _json
+
+    try:
+        itens_brutos = _json.loads(request.POST.get('itens_json') or '[]')
+    except (ValueError, TypeError):
+        raise ValueError("Lista de itens inválida.")
+    if not isinstance(itens_brutos, list) or not itens_brutos:
+        raise ValueError("Adicione ao menos um produto ao orçamento.")
+    if len(itens_brutos) > 200:
+        raise ValueError("Limite de 200 itens por orçamento.")
+
+    # [SEGURANÇA] Produtos sempre buscados dentro da empresa do usuário.
+    ids = []
+    for item in itens_brutos:
+        if not isinstance(item, dict):
+            raise ValueError("Item inválido na lista.")
+        try:
+            ids.append(_parse_produto_id_orcamento(item.get('produto_id')))
+        except (TypeError, ValueError, OverflowError):
+            raise ValueError("Produto inválido na lista de itens.")
+    produtos = {p.id: p for p in Produto.objects.filter(id__in=set(ids), empresa=empresa, ativo=True)}
+
+    itens = []
+    subtotal = Decimal('0.00')
+    for idx, item in enumerate(itens_brutos, 1):
+        produto = produtos.get(ids[idx - 1])
+        if not produto:
+            raise ValueError(f"Produto do item #{idx} não encontrado ou inativo.")
+        texto_qtd = str(item.get('quantidade')).strip().replace(',', '.')
+        # [SEGURANÇA] Texto longo demais não é quantidade legítima.
+        if len(texto_qtd) > 40:
+            raise ValueError(f"Quantidade inválida no item #{idx}.")
+        try:
+            qtd_dec = Decimal(texto_qtd)
+        except (InvalidOperation, AttributeError, ValueError):
+            raise ValueError(f"Quantidade inválida no item #{idx}.")
+        if not qtd_dec.is_finite() or qtd_dec <= 0:
+            raise ValueError(f"A quantidade do item #{idx} deve ser um número inteiro maior que zero.")
+        # [SEGURANÇA] Limite ANTES de int()/to_integral_value(): converter 1e1000000
+        # em int trava o worker por segundos (DoS).
+        if qtd_dec > _LIMITE_QTD_ORCAMENTO:
+            raise ValueError(f"Quantidade muito alta no item #{idx}.")
+        if qtd_dec != qtd_dec.to_integral_value():
+            raise ValueError(f"A quantidade do item #{idx} deve ser um número inteiro maior que zero.")
+        qtd = int(qtd_dec)
+        preco = _decimal_orcamento(item.get('preco_unitario'), f"preço do item #{idx}")
+        if preco < 0:
+            raise ValueError(f"O preço do item #{idx} não pode ser negativo.")
+        sub = (preco * qtd).quantize(Decimal('0.01'))
+        if preco > _LIMITE_VALOR_ORCAMENTO or sub > _LIMITE_VALOR_ORCAMENTO:
+            raise ValueError(f"Valor muito alto no item #{idx}.")
+        subtotal += sub
+        if subtotal > _LIMITE_VALOR_ORCAMENTO:
+            raise ValueError("O subtotal do orçamento excede o limite permitido.")
+        itens.append({'produto': produto, 'quantidade': qtd, 'preco_unitario': preco, 'subtotal': sub})
+
+    desconto = _decimal_orcamento(request.POST.get('desconto'), 'desconto')
+    adicional = _decimal_orcamento(request.POST.get('valor_adicional'), 'acréscimo')
+    if desconto < 0 or adicional < 0:
+        raise ValueError("Desconto e acréscimo não podem ser negativos.")
+    if desconto > _LIMITE_VALOR_ORCAMENTO or adicional > _LIMITE_VALOR_ORCAMENTO:
+        raise ValueError("Desconto ou acréscimo excede o limite permitido.")
+    if desconto > subtotal:
+        raise ValueError("O desconto não pode ser maior que o subtotal do orçamento.")
+    if subtotal - desconto + adicional > _LIMITE_VALOR_ORCAMENTO:
+        raise ValueError("O valor total do orçamento excede o limite permitido.")
+
+    descricao_adicional = (request.POST.get('descricao_adicional') or '').strip()[:100]
+    if adicional > 0 and not descricao_adicional:
+        descricao_adicional = "Frete / Acréscimo"
+
+    cliente = None
+    cliente_id = (request.POST.get('cliente_id') or '').strip()
+    if cliente_id:
+        try:
+            cliente = Cliente.objects.filter(id=int(cliente_id), empresa=empresa).first()
+        except ValueError:
+            cliente = None
+        if not cliente:
+            raise ValueError("Cliente não encontrado.")
+
+    nome_avulso = (request.POST.get('cliente_nome_avulso') or '').strip()[:150]
+    if cliente:
+        nome_avulso = ''
+
+    validade = None
+    validade_txt = (request.POST.get('validade_ate') or '').strip()
+    if validade_txt:
+        try:
+            validade = _dt.strptime(validade_txt, '%Y-%m-%d').date()
+        except ValueError:
+            raise ValueError("Data de validade inválida.")
+        if validade < timezone.localdate() and validade != validade_atual:
+            raise ValueError("A validade não pode ser anterior a hoje.")
+    elif edicao:
+        validade = None   # em edição, campo vazio = orçamento sem prazo de validade
+
+    observacoes = (request.POST.get('observacoes') or '').strip()[:2000]
+
+    dados = {
+        'cliente': cliente,
+        'cliente_nome_avulso': nome_avulso,
+        'validade_ate': validade,
+        'desconto': desconto,
+        'valor_adicional': adicional,
+        'descricao_adicional': descricao_adicional,
+        'observacoes': observacoes,
+    }
+    return dados, itens
+
+
+def _contexto_form_orcamento(request, empresa, orcamento, estado):
+    """Monta o contexto do formulário (produtos vendáveis, clientes e estado inicial)."""
+    produtos = Produto.objects.filter(empresa=empresa, ativo=True, disponivel_venda=True).order_by('nome')
+    produtos_json = [{
+        'id': p.id,
+        'nome': p.nome,
+        'sku': p.sku or '',
+        'unidade': p.unidade,
+        'preco_venda': str(p.preco_venda or Decimal('0.00')),
+    } for p in produtos]
+
+    filtro_clientes = Q(ativo=True)
+    if orcamento and orcamento.cliente_id:
+        filtro_clientes |= Q(pk=orcamento.cliente_id)
+    clientes = Cliente.objects.filter(empresa=empresa).filter(filtro_clientes).order_by('nome')
+
+    # Itens de produtos que não estão mais na lista vendável também precisam aparecer.
+    return {
+        'orcamento': orcamento,
+        'produtos_json': produtos_json,
+        'clientes': clientes,
+        'estado_json': estado,
+        'hoje': timezone.localdate(),
+    }
+
+
+def _estado_inicial_orcamento(orcamento):
+    if not orcamento:
+        return {
+            'cliente_id': '', 'cliente_nome_avulso': '', 'validade_ate': '',
+            'desconto': '0.00', 'valor_adicional': '0.00', 'descricao_adicional': '',
+            'observacoes': '', 'itens': [],
+        }
+    return {
+        'cliente_id': str(orcamento.cliente_id or ''),
+        'cliente_nome_avulso': orcamento.cliente_nome_avulso,
+        'validade_ate': orcamento.validade_ate.isoformat() if orcamento.validade_ate else '',
+        'desconto': str(orcamento.desconto),
+        'valor_adicional': str(orcamento.valor_adicional),
+        'descricao_adicional': orcamento.descricao_adicional,
+        'observacoes': orcamento.observacoes,
+        'itens': [{
+            'produto_id': i.produto_id,
+            'nome': i.nome_exibicao,
+            'quantidade': i.quantidade,
+            'preco_unitario': str(i.preco_unitario),
+        } for i in orcamento.itens.select_related('produto').all()],
+    }
+
+
+def _estado_a_partir_do_post(request):
+    """Preserva o que o usuário digitou quando a validação falha."""
+    import json as _json
+    try:
+        itens = _json.loads(request.POST.get('itens_json') or '[]')
+        if not isinstance(itens, list):
+            itens = []
+    except (ValueError, TypeError):
+        itens = []
+    itens_ok = []
+    for i in itens:
+        if isinstance(i, dict):
+            itens_ok.append({
+                'produto_id': i.get('produto_id'),
+                'nome': str(i.get('nome', ''))[:150],
+                'quantidade': i.get('quantidade'),
+                'preco_unitario': i.get('preco_unitario'),
+            })
+    return {
+        'cliente_id': request.POST.get('cliente_id', ''),
+        'cliente_nome_avulso': request.POST.get('cliente_nome_avulso', ''),
+        'validade_ate': request.POST.get('validade_ate', ''),
+        'desconto': request.POST.get('desconto', '0.00'),
+        'valor_adicional': request.POST.get('valor_adicional', '0.00'),
+        'descricao_adicional': request.POST.get('descricao_adicional', ''),
+        'observacoes': request.POST.get('observacoes', ''),
+        'itens': itens_ok,
+    }
+
+
+@login_required
+@requer_modulo('modulo_vendas_pdv')
+def lista_orcamentos(request):
+    empresa = get_empresa_usuario(request.user)
+    if not empresa:
+        return redirect('cadastro_saas')
+
+    query = request.GET.get('q', '').strip()
+    status_filtro = request.GET.get('status', '').strip().upper()
+    hoje = timezone.localdate()
+
+    orcamentos = Orcamento.objects.filter(empresa=empresa).select_related('cliente', 'usuario')
+
+    if query:
+        orcamentos = orcamentos.filter(
+            Q(codigo__icontains=query) |
+            Q(cliente__nome__icontains=query) |
+            Q(cliente_nome_avulso__icontains=query) |
+            Q(observacoes__icontains=query)
+        )
+
+    # Expiração é calculada pela data (não há tarefa agendada que atualize o status).
+    if status_filtro == 'ABERTO':
+        orcamentos = orcamentos.filter(status='ABERTO').filter(
+            Q(validade_ate__isnull=True) | Q(validade_ate__gte=hoje)
+        )
+    elif status_filtro == 'EXPIRADO':
+        orcamentos = orcamentos.filter(
+            Q(status='EXPIRADO') | Q(status='ABERTO', validade_ate__lt=hoje)
+        )
+    elif status_filtro in ('CONVERTIDO', 'CANCELADO'):
+        orcamentos = orcamentos.filter(status=status_filtro)
+    else:
+        status_filtro = ''
+
+    orcamentos = orcamentos.order_by('-data_criacao', '-pk')
+    paginator = Paginator(orcamentos, 15)
+    page_obj = paginator.get_page(request.GET.get('page'))
+
+    return render(request, 'estoque/lista_orcamentos.html', {
+        'page_obj': page_obj,
+        'query': query,
+        'status_filtro': status_filtro,
+        'total_resultados': paginator.count,
+    })
+
+
+@login_required
+@requer_modulo('modulo_vendas_pdv')
+def criar_orcamento(request):
+    empresa = get_empresa_usuario(request.user)
+    if not empresa:
+        return redirect('cadastro_saas')
+
+    estado = _estado_inicial_orcamento(None)
+    erro = None
+
+    if request.method == 'POST':
+        try:
+            dados, itens = _validar_dados_orcamento(request, empresa)
+            with transaction.atomic():
+                orcamento = Orcamento(empresa=empresa, usuario=request.user, **dados)
+                orcamento.save()
+                ItemOrcamento.objects.bulk_create([
+                    ItemOrcamento(
+                        orcamento=orcamento, produto=i['produto'], nome_produto=i['produto'].nome[:150],
+                        quantidade=i['quantidade'], preco_unitario=i['preco_unitario'], subtotal=i['subtotal'],
+                    ) for i in itens
+                ])
+                orcamento.recalcular_totais()
+            messages.success(request, f"Orçamento {orcamento.codigo} salvo com sucesso.")
+            return redirect('detalhe_orcamento', pk=orcamento.pk)
+        except ValueError as exc:
+            erro = str(exc)
+            estado = _estado_a_partir_do_post(request)
+
+    contexto = _contexto_form_orcamento(request, empresa, None, estado)
+    contexto.update({'modo': 'novo', 'erro': erro})
+    return render(request, 'estoque/form_orcamento.html', contexto)
+
+
+@login_required
+@requer_modulo('modulo_vendas_pdv')
+def editar_orcamento(request, pk):
+    empresa = get_empresa_usuario(request.user)
+    if not empresa:
+        return redirect('cadastro_saas')
+
+    # [SEGURANÇA] Isolamento por empresa.
+    orcamento = get_object_or_404(Orcamento, pk=pk, empresa=empresa)
+    if not _pode_gerir_orcamento(request.user, orcamento):
+        messages.error(request, "Somente o administrador ou quem criou o orçamento pode editá-lo.")
+        return redirect('detalhe_orcamento', pk=orcamento.pk)
+    if not orcamento.pode_editar:
+        messages.warning(request, "Este orçamento não pode mais ser editado (convertido, cancelado ou expirado).")
+        return redirect('detalhe_orcamento', pk=orcamento.pk)
+
+    estado = _estado_inicial_orcamento(orcamento)
+    erro = None
+
+    if request.method == 'POST':
+        try:
+            dados, itens = _validar_dados_orcamento(
+                request, empresa, validade_atual=orcamento.validade_ate, edicao=True
+            )
+            with transaction.atomic():
+                # Trava a linha e revalida o status (evita editar um orçamento convertido/cancelado em paralelo).
+                orcamento = Orcamento.objects.select_for_update().get(pk=pk, empresa=empresa)
+                if not orcamento.pode_editar:
+                    raise ValueError("Este orçamento não pode mais ser editado.")
+                for campo, valor in dados.items():
+                    setattr(orcamento, campo, valor)
+                orcamento.save()
+                orcamento.itens.all().delete()
+                ItemOrcamento.objects.bulk_create([
+                    ItemOrcamento(
+                        orcamento=orcamento, produto=i['produto'], nome_produto=i['produto'].nome[:150],
+                        quantidade=i['quantidade'], preco_unitario=i['preco_unitario'], subtotal=i['subtotal'],
+                    ) for i in itens
+                ])
+                orcamento.recalcular_totais()
+            messages.success(request, f"Orçamento {orcamento.codigo} atualizado.")
+            return redirect('detalhe_orcamento', pk=orcamento.pk)
+        except ValueError as exc:
+            erro = str(exc)
+            estado = _estado_a_partir_do_post(request)
+            orcamento = get_object_or_404(Orcamento, pk=pk, empresa=empresa)
+
+    contexto = _contexto_form_orcamento(request, empresa, orcamento, estado)
+    contexto.update({'modo': 'editar', 'erro': erro})
+    return render(request, 'estoque/form_orcamento.html', contexto)
+
+
+@login_required
+@requer_modulo('modulo_vendas_pdv')
+def detalhe_orcamento(request, pk):
+    empresa = get_empresa_usuario(request.user)
+    if not empresa:
+        return redirect('cadastro_saas')
+    orcamento = get_object_or_404(
+        Orcamento.objects.select_related('cliente', 'usuario', 'venda'), pk=pk, empresa=empresa
+    )
+    return render(request, 'estoque/detalhe_orcamento.html', {
+        'orcamento': orcamento,
+        'itens': orcamento.itens.select_related('produto').all(),
+        'pode_gerir': _pode_gerir_orcamento(request.user, orcamento),
+        'pode_cancelar': orcamento.status == 'ABERTO' and _pode_gerir_orcamento(request.user, orcamento),
+    })
+
+
+@login_required
+@requer_modulo('modulo_vendas_pdv')
+def imprimir_orcamento(request, pk):
+    """Página A4 para impressão / 'Salvar como PDF' pelo navegador (sem auto-print)."""
+    empresa = get_empresa_usuario(request.user)
+    if not empresa:
+        return redirect('cadastro_saas')
+    orcamento = get_object_or_404(
+        Orcamento.objects.select_related('cliente', 'usuario'), pk=pk, empresa=empresa
+    )
+    return render(request, 'estoque/orcamento_pdf.html', {
+        'orcamento': orcamento,
+        'empresa': empresa,
+        'itens': orcamento.itens.select_related('produto').all(),
+        'modo_pdf': request.GET.get('modo') == 'pdf',
+    })
+
+
+@login_required
+@requer_modulo('modulo_vendas_pdv')
+@require_POST
+def cancelar_orcamento(request, pk):
+    empresa = get_empresa_usuario(request.user)
+    if not empresa:
+        return redirect('cadastro_saas')
+    orcamento = get_object_or_404(Orcamento, pk=pk, empresa=empresa)
+
+    if not _pode_gerir_orcamento(request.user, orcamento):
+        messages.error(request, "Somente o administrador ou quem criou o orçamento pode cancelá-lo.")
+        return redirect('detalhe_orcamento', pk=orcamento.pk)
+
+    with transaction.atomic():
+        orcamento = Orcamento.objects.select_for_update().get(pk=pk, empresa=empresa)
+        if orcamento.status != 'ABERTO':
+            messages.warning(request, "Somente orçamentos em aberto podem ser cancelados.")
+            return redirect('detalhe_orcamento', pk=orcamento.pk)
+        orcamento.status = 'CANCELADO'
+        orcamento.save(update_fields=['status', 'data_atualizacao'])
+
+    messages.success(request, f"Orçamento {orcamento.codigo} cancelado.")
+    return redirect('detalhe_orcamento', pk=orcamento.pk)
+
+
+@login_required
+@requer_modulo('modulo_vendas_pdv')
+@require_POST
+def renovar_orcamento(request, pk):
+    """
+    Renova a validade de um orçamento ABERTO (inclusive vencido), voltando a permitir a edição.
+    Data vazia = hoje + 7 dias. Rejeita data passada ou a mais de 365 dias à frente.
+    """
+    empresa = get_empresa_usuario(request.user)
+    if not empresa:
+        return redirect('cadastro_saas')
+    # [SEGURANÇA] Isolamento por empresa.
+    orcamento = get_object_or_404(Orcamento, pk=pk, empresa=empresa)
+
+    if not _pode_gerir_orcamento(request.user, orcamento):
+        messages.error(request, "Somente o administrador ou quem criou o orçamento pode renovar a validade.")
+        return redirect('detalhe_orcamento', pk=orcamento.pk)
+
+    from datetime import datetime as _dt
+    hoje = timezone.localdate()
+    validade_txt = (request.POST.get('validade_ate') or '').strip()
+    if validade_txt:
+        try:
+            if len(validade_txt) > 10:
+                raise ValueError
+            nova_validade = _dt.strptime(validade_txt, '%Y-%m-%d').date()
+        except ValueError:
+            messages.error(request, "Data de validade inválida.")
+            return redirect('detalhe_orcamento', pk=orcamento.pk)
+        if nova_validade < hoje:
+            messages.error(request, "A nova validade não pode ser anterior a hoje.")
+            return redirect('detalhe_orcamento', pk=orcamento.pk)
+        if nova_validade > hoje + timedelta(days=365):
+            messages.error(request, "A nova validade não pode passar de 365 dias a partir de hoje.")
+            return redirect('detalhe_orcamento', pk=orcamento.pk)
+    else:
+        nova_validade = hoje + timedelta(days=7)
+
+    with transaction.atomic():
+        orcamento = Orcamento.objects.select_for_update().get(pk=pk, empresa=empresa)
+        if orcamento.status != 'ABERTO':
+            messages.warning(request, "Somente orçamentos em aberto podem ter a validade renovada.")
+            return redirect('detalhe_orcamento', pk=orcamento.pk)
+        orcamento.validade_ate = nova_validade
+        orcamento.save(update_fields=['validade_ate', 'data_atualizacao'])
+
+    messages.success(request, f"Validade do orçamento {orcamento.codigo} renovada até {nova_validade.strftime('%d/%m/%Y')}.")
+    return redirect('detalhe_orcamento', pk=orcamento.pk)
+
+
+# -----------------------------------------------------------------------------
+# 14.2.1 PRÉ-CARGA DO PDV A PARTIR DE UM ORÇAMENTO
+# -----------------------------------------------------------------------------
+
+def _preparar_preload_orcamento(request, empresa, orcamento_raw, estrito=True):
+    """
+    Monta os dados que o PDV usa para pré-carregar o carrinho a partir de um orçamento ABERTO.
+
+    - estrito=True (GET): id inválido ou de outra empresa gera 404.
+    - estrito=False (re-render após POST com erro): devolve None em vez de 404.
+    - Retorna None (PDV vazio) se o orçamento não estiver ABERTO ou se nenhum item puder ser carregado.
+    - Itens entram SEM lote: o PDV baixa por FEFO/FIFO automático, a mesma regra de uma venda normal.
+    - Preço do orçamento é mantido; divergências de preço/saldo geram apenas avisos.
+    """
+    def moeda(valor):
+        return f"R$ {Decimal(str(valor)):.2f}".replace('.', ',')
+
+    try:
+        orcamento_pk = int(str(orcamento_raw).strip())
+    except (TypeError, ValueError):
+        if estrito:
+            raise Http404("Orçamento inválido.")
+        return None
+
+    # [SEGURANÇA] Sempre escopado pela empresa do usuário.
+    orcamento = Orcamento.objects.filter(pk=orcamento_pk, empresa=empresa).select_related('cliente').first()
+    if orcamento is None:
+        if estrito:
+            raise Http404("Orçamento não encontrado.")
+        return None
+
+    if orcamento.status != 'ABERTO':
+        messages.warning(
+            request,
+            f"O orçamento {orcamento.codigo} está {orcamento.get_status_display().lower()} e não pode ser convertido em venda."
+        )
+        return None
+
+    if not _pode_gerir_orcamento(request.user, orcamento):
+        # Aviso só no GET; no re-render após erro de POST a mensagem de erro da venda já explica.
+        if estrito:
+            messages.warning(
+                request,
+                f"Você não tem permissão para converter o orçamento {orcamento.codigo}: "
+                f"somente o administrador ou quem o criou."
+            )
+        return None
+
+    if orcamento.esta_expirado:
+        messages.warning(
+            request,
+            f"O orçamento {orcamento.codigo} venceu em {orcamento.validade_ate.strftime('%d/%m/%Y')}. "
+            f"Confira preços e disponibilidade antes de finalizar."
+        )
+
+    itens_payload = []
+    ignorados = []
+    divergencias_preco = []
+    sem_saldo = []
+
+    for item in orcamento.itens.select_related('produto').all():
+        produto = item.produto
+        nome = item.nome_exibicao
+        if produto is None:
+            ignorados.append(f"{nome} (produto excluído)")
+            continue
+        if produto.empresa_id != empresa.id:
+            ignorados.append(f"{nome} (produto indisponível)")
+            continue
+        if not produto.ativo:
+            ignorados.append(f"{nome} (produto inativo)")
+            continue
+        if not produto.disponivel_venda:
+            ignorados.append(f"{nome} (não disponível para venda)")
+            continue
+
+        preco_orc = Decimal(str(item.preco_unitario))
+        preco_atual = Decimal(str(produto.preco_venda or 0))
+        if preco_atual > 0 and preco_atual != preco_orc:
+            divergencias_preco.append(f"{produto.nome}: orçamento {moeda(preco_orc)}, tabela atual {moeda(preco_atual)}")
+
+        if produto.saldo_total < item.quantidade:
+            sem_saldo.append(f"{produto.nome}: saldo {produto.saldo_total}, orçado {item.quantidade}")
+
+        itens_payload.append({
+            'produto_id': produto.pk,
+            'produto_nome': produto.nome,
+            'quantidade': int(item.quantidade),
+            'preco_unitario': float(preco_orc),
+        })
+
+    if ignorados:
+        messages.warning(
+            request,
+            "Itens do orçamento não carregados no PDV: " + "; ".join(ignorados) + ". O total pode diferir do orçamento."
+        )
+    if divergencias_preco:
+        messages.warning(
+            request,
+            "Mantido o preço do orçamento, mas o preço de tabela mudou: " + "; ".join(divergencias_preco) + "."
+        )
+    if sem_saldo:
+        messages.warning(request, "Saldo insuficiente no momento: " + "; ".join(sem_saldo) + ".")
+
+    if not itens_payload:
+        messages.warning(request, f"Nenhum item do orçamento {orcamento.codigo} pôde ser carregado no PDV.")
+        return None
+
+    cliente_id = None
+    if orcamento.cliente_id:
+        if Cliente.objects.filter(pk=orcamento.cliente_id, empresa=empresa, ativo=True).exists():
+            cliente_id = orcamento.cliente_id
+        else:
+            messages.warning(
+                request,
+                f"O cliente '{orcamento.cliente.nome}' do orçamento está inativo ou indisponível. Selecione o cliente manualmente."
+            )
+
+    observacoes = f"Origem: orçamento {orcamento.codigo}"
+    if not orcamento.cliente_id and orcamento.cliente_nome_avulso:
+        observacoes += f" | Cliente: {orcamento.cliente_nome_avulso}"
+    if orcamento.observacoes:
+        observacoes += "\n" + orcamento.observacoes
+
+    return {
+        'orcamento_id': orcamento.pk,
+        'codigo': orcamento.codigo,
+        'itens': itens_payload,
+        'cliente_id': cliente_id,
+        'desconto': float(orcamento.desconto or 0),
+        'valor_adicional': float(orcamento.valor_adicional or 0),
+        'descricao_adicional': orcamento.descricao_adicional or '',
+        'observacoes': observacoes,
+    }

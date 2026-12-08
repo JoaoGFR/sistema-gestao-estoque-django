@@ -2,7 +2,8 @@ from django.contrib import admin
 from .models import (
     Produto, Emprestimo, HistoricoEmprestimo, SaidaEstoque, Empresa, UserProfile,
     AliquotaImposto, SimulacaoPreco, HistoricoPreco, PagamentoAssinatura, ConfiguracaoEmpresa,
-    Venda, ItemVenda, Cliente, ContaReceber, Cheque, PagamentoVenda
+    Venda, ItemVenda, Cliente, ContaReceber, Cheque, PagamentoVenda,
+    Orcamento, ItemOrcamento
 )
 
 # Configuração para editar o UserProfile dentro da tela de Usuário
@@ -96,4 +97,18 @@ class ChequeAdmin(admin.ModelAdmin):
     search_fields = ('numero', 'titular', 'cpf_cnpj_titular', 'banco', 'venda__codigo_venda')
 
 admin.site.register(Cliente)
-admin.site.register(ContaReceber)
+admin.site.register(ContaReceber)
+
+
+class ItemOrcamentoInline(admin.TabularInline):
+    model = ItemOrcamento
+    extra = 0
+
+
+@admin.register(Orcamento)
+class OrcamentoAdmin(admin.ModelAdmin):
+    list_display = ('codigo', 'empresa', 'cliente', 'valor_total', 'status', 'validade_ate', 'data_criacao')
+    list_filter = ('status', 'empresa')
+    search_fields = ('codigo', 'cliente__nome', 'cliente_nome_avulso')
+    readonly_fields = ('codigo', 'data_criacao', 'data_atualizacao')
+    inlines = [ItemOrcamentoInline]

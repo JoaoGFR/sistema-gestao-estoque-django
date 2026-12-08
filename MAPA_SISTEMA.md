@@ -1,7 +1,7 @@
 # 🗺️ Mapa de Arquitetura e Funções do Sistema (Guia de Navegação Token-Saver)
 
 > **Objetivo:** Este documento serve como índice mestre e mapa topográfico de todo o código-fonte do projeto **JG TECH - Sistema de Gestão de Estoque e Precificação (SaaS Multi-tenant)**.  
-> **Finalidade para Agentes de IA e Devs:** Antes de ler arquivos inteiros (como `views.py` com ~1350 linhas ou templates de 60KB), consulte este mapa para localizar exatamente as linhas, funções, modelos, formulários e fluxos necessários, **economizando até 90% dos tokens de contexto**.
+> **Finalidade para Agentes de IA e Devs:** Antes de ler arquivos inteiros (como `views.py` com mais de 5.700 linhas ou templates de 60KB), consulte este mapa para localizar exatamente as linhas, funções, modelos, formulários e fluxos necessários, **economizando até 90% dos tokens de contexto**.
 
 ---
 
@@ -22,6 +22,7 @@
    - [2.11 Endpoints de API Assíncrona (JSON)](#211-endpoints-de-api-assíncrona-json)
    - [2.12 Gestão de Assinaturas SaaS, Mercado Pago & Migrações em Nuvem](#212-gestão-de-assinaturas-saas-mercado-pago--migrações-em-nuvem)
    - [2.13 Modulação de Recursos & Módulos da Empresa](#213-modulação-de-recursos--módulos-da-empresa)
+   - [2.14 Orçamentos (Pré-venda)](#214-orçamentos-pré-venda)
 3. [Mapa de Modelos de Dados (`estoque/models.py`)](#-mapa-de-modelos-de-dados-estoquemodelspy)
 4. [Mapa de Formulários & Validações (`estoque/forms.py`)](#-mapa-de-formulários-estoqueformspy)
 5. [Mapa de Rotas e URLs (`urls.py`)](#-mapa-de-rotas-e-urls)
@@ -166,7 +167,8 @@ Arquivo: [`estoque/views.py`](file:///c:/sistemaestoque/estoque/views.py)
   - *Template:* [`estoque/historico_produto.html`](file:///c:/sistemaestoque/estoque/templates/estoque/historico_produto.html).
 
 ### 2.4 Lotes & Entradas de Estoque
-- **`lista_lotes(request)`** [`L247-251`](file:///c:/sistemaestoque/estoque/views.py#L247-L251):
+- **`lista_lotes(request)`** [`L247-251`](file:///c:/sistemaestoque/estoque/views.py#L247-L251) (números de linha antigos; localize com `grep -n "def lista_lotes"`):
+  - *Busca:* parâmetro `q` com `icontains` em produto (nome, SKU, EAN), `numero_lote`, `fornecedor` e `numero_nota_fiscal`, sempre filtrado por `produto__empresa`. Usa `select_related('produto')`, ordena por `-data_entrada` e `-pk`, e pagina de 20 em 20 (contexto: `page_obj`, `query`, `total_resultados`).
   - *Template:* [`estoque/lista_lotes.html`](file:///c:/sistemaestoque/estoque/templates/estoque/lista_lotes.html).
 - **`entrada_estoque(request)`** [`L253-269`](file:///c:/sistemaestoque/estoque/views.py#L253-L269):
   - *Upload:* Suporta arquivo de Nota Fiscal (`request.FILES`).
@@ -323,6 +325,25 @@ Arquivo: [`estoque/views.py`](file:///c:/sistemaestoque/estoque/views.py)
   - *Context Processor `modulos_empresa`* ([`estoque/context_processors.py`](file:///c:/sistemaestoque/estoque/context_processors.py)): Injeta o objeto `modulos` em todos os templates para ocultação dinâmica de botões, itens de menu (`base.html`), cards de KPI (`dashboard.html`), colunas e painel de precificação no detalhamento do produto (`historico_produto.html`).
   - *Template:* [`estoque/configurar_modulos.html`](file:///c:/sistemaestoque/estoque/templates/estoque/configurar_modulos.html).
 
+### 2.14 Orçamentos (Pré-venda)
+Arquivo: `estoque/views.py` (seção no fim do arquivo). Todas as views usam `@login_required` + `@requer_modulo('modulo_vendas_pdv')` e filtram por `empresa`. Localize cada função com `grep -n "def nome" estoque/views.py`.
+
+| View | Rota | `name=` | Método | Resumo |
+| :--- | :--- | :--- | :--- | :--- |
+| `lista_orcamentos` | `/orcamentos/` | `lista_orcamentos` | GET | Busca `q`, filtro `status` (inclui expirado calculado por data), paginação de 15 |
+| `criar_orcamento` | `/orcamentos/novo/` | `criar_orcamento` | GET, POST | Cria orçamento com itens (`itens_json`), em `transaction.atomic()` |
+| `editar_orcamento` | `/orcamentos/editar/<int:pk>/` | `editar_orcamento` | GET, POST | Só se `pode_editar` e `_pode_gerir_orcamento` (sem permissão: mensagem e redirect ao detalhe); recria os itens; `select_for_update()` |
+| `detalhe_orcamento` | `/orcamentos/<int:pk>/` | `detalhe_orcamento` | GET | Dados, itens, totais; Editar, "Converter em venda" e Renovar só para quem pode gerir (Converter também exige status ABERTO) |
+| `imprimir_orcamento` | `/orcamentos/<int:pk>/imprimir/` | `imprimir_orcamento` | GET | Página A4 para impressão/PDF; `?modo=pdf` só mostra a dica "Salvar como PDF" |
+| `cancelar_orcamento` | `/orcamentos/<int:pk>/cancelar/` | `cancelar_orcamento` | POST | Dono, quem criou ou superusuário; só ABERTO vira CANCELADO |
+| `renovar_orcamento` | `/orcamentos/<int:pk>/renovar/` | `renovar_orcamento` | POST | Dono, quem criou ou superusuário; só ABERTO (inclusive vencido); `validade_ate` vazia = hoje + 7 dias; rejeita data passada e mais de 365 dias; `select_for_update()` |
+
+- *Helpers:* `_validar_dados_orcamento`, `_pode_gerir_orcamento`, `_contexto_form_orcamento`, `_estado_inicial_orcamento` e `_preparar_preload_orcamento` (pré-carga do PDV).
+- *Status:* `ABERTO`, `CONVERTIDO`, `CANCELADO`, `EXPIRADO`. `EXPIRADO` é calculado por `Orcamento.esta_expirado`, não gravado. Orçamento não reserva estoque.
+- *Conversão em venda:* o botão leva a `registrar_venda` com `?orcamento=<id>`. O PDV pré-carrega itens (preço do orçamento, lote automático FEFO/FIFO), cliente, desconto e acréscimo, e inclui o campo oculto `orcamento_id`. No POST, dentro da transação da venda, o orçamento é relido com `select_for_update()`, e se estiver ABERTO vira `CONVERTIDO` com `venda` preenchida. Se não estiver ABERTO, a venda inteira é revertida. Produtos inativos ou fora de `disponivel_venda` não são pré-carregados e geram aviso. Quem não pode gerir o orçamento (`_pode_gerir_orcamento`) não recebe a pré-carga no GET e tem a venda recusada no POST. Se a venda gerada for cancelada em `cancelar_venda`, o orçamento volta para `ABERTO` com `venda=None` (mesma transação do estorno) e pode ser convertido de novo.
+- *Templates:* `lista_orcamentos.html`, `form_orcamento.html`, `detalhe_orcamento.html`, `orcamento_pdf.html` (impressão pelo navegador, sem biblioteca de PDF) e, no PDV, `form_venda.html` (faixa de aviso, `json_script` `preload-orcamento-data` e bloco JS de pré-carga).
+- *Frontend:* a lista de produtos do formulário vem embutida via `json_script` (sem chamada AJAX); o carrinho é montado por DOM com `textContent`.
+
 ---
 
 ## 🗄️ Mapa de Modelos de Dados (`estoque/models.py`)
@@ -353,6 +374,8 @@ Arquivo: [`estoque/models.py`](file:///c:/sistemaestoque/estoque/models.py)
 | **`Cheque`** | L608-667 | `numero`, `banco`, `agencia`, `conta`, `titular`, `cpf_cnpj_titular`, `telefone_titular`, `valor`, `data_emissao`, `data_compensacao`, `status`, `tipo`, `observacoes` | `empresa` (FK), `venda` (FK `Venda`), `cliente` (FK Null `Cliente`) | `@property esta_vencido`<br>`@property dias_para_compensar`<br>`__str__` |
 | **`PagamentoAssinatura`**| L529-575 | `empresa`, `valor`, `metodo`, `status`, `mp_order_id`, `mp_preference_id`, `mp_payment_id`, `mp_init_point`, `dias_concedidos`, `data_criacao`, `data_confirmacao`, `observacoes` | `empresa` (FK `Empresa`) | `@property order_id_exibicao`<br>`__str__` |
 | **`HistoricoPreco`**| L579-605 | `empresa`, `produto`, `preco_anterior`, `preco_novo`, `usuario`, `data_alteracao`, `motivo` | `empresa` (FK), `produto` (FK), `usuario` (FK Null `User`) | `@property variacao_valor`<br>`@property variacao_percentual`<br>`__str__` |
+| **`Orcamento`** | ver `grep -n "class Orcamento" estoque/models.py` | `codigo` (`OR-AAMMDD-XXXXXX`), `cliente_nome_avulso`, `validade_ate` (padrão hoje + 7 dias), `valor_subtotal`, `desconto`, `valor_adicional`, `descricao_adicional`, `valor_total`, `observacoes`, `status` (`ABERTO`, `CONVERTIDO`, `CANCELADO`, `EXPIRADO`) | `empresa` (FK), `cliente` (FK Null), `usuario` (FK Null), `venda` (1:1 Null, `related_name='orcamento_origem'`) | `@property esta_expirado`<br>`@property pode_editar`<br>`@property nome_cliente_exibicao`<br>`recalcular_totais()` |
+| **`ItemOrcamento`** | ver `grep -n "class ItemOrcamento" estoque/models.py` | `nome_produto`, `quantidade`, `preco_unitario`, `subtotal` | `orcamento` (FK, `related_name='itens'`), `produto` (FK Null) | `@property nome_exibicao` |
 
 ---
 
@@ -386,7 +409,7 @@ Arquivo: [`estoque/forms.py`](file:///c:/sistemaestoque/estoque/forms.py)
   - `/accounts/` -> Sistema de Autenticação padrão do Django (`login`, `logout`, etc.)
   - `/` -> Include de [`estoque/urls.py`](file:///c:/sistemaestoque/estoque/urls.py)
 - Arquivo do App: [`estoque/urls.py`](file:///c:/sistemaestoque/estoque/urls.py)
-  - Mapeia 34 rotas distribuídas em 11 módulos (conforme tabela rápida acima).
+  - Mapeia 90 rotas (`path(`), incluindo as 7 de orçamento. A tabela rápida acima não lista todas: confira com `grep -n "path(" estoque/urls.py`.
 
 ---
 
@@ -436,6 +459,10 @@ Diretório: [`estoque/templates/estoque/`](file:///c:/sistemaestoque/estoque/tem
 | [`minha_assinatura.html`](file:///c:/sistemaestoque/estoque/templates/estoque/minha_assinatura.html) | Painel do assinante / lojista | Status da assinatura, dias restantes, histórico de pagamentos e checkout |
 | [`superadmin_assinaturas.html`](file:///c:/sistemaestoque/estoque/templates/estoque/superadmin_assinaturas.html) | Painel executivo do Superadmin para gestão SaaS | 5 KPIs de faturamento, prorrogação de trial, bloqueio de empresas e Order ID MP |
 | [`superadmin_migracoes.html`](file:///c:/sistemaestoque/estoque/templates/estoque/superadmin_migracoes.html) | Console web de execução de migrações (`manage.py migrate`) | Terminal dark mode com output em tempo real, botão de cópia de log e reexecução |
+| [`lista_orcamentos.html`](file:///c:/sistemaestoque/estoque/templates/estoque/lista_orcamentos.html) | Listagem de orçamentos | Busca, filtro de status, badge EXPIRADO, paginação |
+| [`form_orcamento.html`](file:///c:/sistemaestoque/estoque/templates/estoque/form_orcamento.html) | Criação e edição de orçamento | Carrinho de itens em JS, `json_script` de produtos |
+| [`detalhe_orcamento.html`](file:///c:/sistemaestoque/estoque/templates/estoque/detalhe_orcamento.html) | Detalhe do orçamento | Editar, Imprimir, PDF, Cancelar, Converter em venda |
+| [`orcamento_pdf.html`](file:///c:/sistemaestoque/estoque/templates/estoque/orcamento_pdf.html) | Documento A4 do orçamento | `@media print` e `window.print()`, sem valor fiscal |
 
 
 ---

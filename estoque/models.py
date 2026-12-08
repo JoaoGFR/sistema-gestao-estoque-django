@@ -870,4 +870,105 @@ class Cheque(models.Model):
     def __str__(self):
         return f"Cheque Nº {self.numero} - {self.banco} (R$ {self.valor})"
 
-
+
+
+
+# ---------------------------------------------------------------------------
+# 13. PRÉ-VENDA / ORÇAMENTO (não baixa estoque nem gera financeiro)
+# ---------------------------------------------------------------------------
+def gerar_codigo_orcamento():
+    """Gera o código único do orçamento no formato OR-AAMMDD-XXXXXX."""
+    import uuid
+    return f"OR-{timezone.now().strftime('%y%m%d')}-{uuid.uuid4().hex[:6].upper()}"
+
+
+class Orcamento(models.Model):
+    STATUS_ORCAMENTO = [
+        ('ABERTO', 'Aberto'),
+        ('CONVERTIDO', 'Convertido em Venda'),
+        ('CANCELADO', 'Cancelado'),
+        ('EXPIRADO', 'Expirado'),
+    ]
+
+    empresa = models.ForeignKey(Empresa, on_delete=models.CASCADE, related_name='orcamentos')
+    codigo = models.CharField(max_length=32, unique=True, db_index=True, default=gerar_codigo_orcamento, verbose_name="Código do Orçamento")
+    cliente = models.ForeignKey(Cliente, null=True, blank=True, on_delete=models.SET_NULL, related_name='orcamentos', verbose_name="Cliente")
+    cliente_nome_avulso = models.CharField(max_length=150, blank=True, default="", verbose_name="Nome do Cliente (avulso)")
+    usuario = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL, verbose_name="Vendedor / Operador")
+    data_criacao = models.DateTimeField(auto_now_add=True, verbose_name="Criado em")
+    data_atualizacao = models.DateTimeField(auto_now=True, verbose_name="Atualizado em")
+    validade_ate = models.DateField(null=True, blank=True, verbose_name="Válido até")
+
+    valor_subtotal = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal('0.00'), verbose_name="Subtotal (R$)")
+    desconto = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal('0.00'), verbose_name="Desconto (R$)")
+    valor_adicional = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal('0.00'), verbose_name="Acréscimo / Adicional (R$)")
+    descricao_adicional = models.CharField(max_length=100, blank=True, default="", verbose_name="Descrição do Adicional")
+    valor_total = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal('0.00'), verbose_name="Valor Total (R$)")
+
+    observacoes = models.TextField(blank=True, default="", verbose_name="Observações")
+    status = models.CharField(max_length=20, choices=STATUS_ORCAMENTO, default='ABERTO', verbose_name="Status")
+    venda = models.OneToOneField(Venda, null=True, blank=True, on_delete=models.SET_NULL, related_name='orcamento_origem', verbose_name="Venda Gerada")
+
+    class Meta:
+        ordering = ['-data_criacao']
+        verbose_name = "Orçamento"
+        verbose_name_plural = "Orçamentos"
+
+    def save(self, *args, **kwargs):
+        if not self.validade_ate and not self.pk:
+            self.validade_ate = timezone.localdate() + timedelta(days=7)
+        super().save(*args, **kwargs)
+
+    @property
+    def esta_expirado(self):
+        return bool(
+            self.status == 'ABERTO'
+            and self.validade_ate
+            and self.validade_ate < timezone.localdate()
+        )
+
+    @property
+    def pode_editar(self):
+        return self.status == 'ABERTO' and not self.esta_expirado
+
+    @property
+    def nome_cliente_exibicao(self):
+        if self.cliente:
+            return self.cliente.nome
+        return self.cliente_nome_avulso or "Consumidor Final"
+
+    def recalcular_totais(self, salvar=True):
+        """Soma os itens e aplica desconto e adicional. O total nunca fica negativo."""
+        subtotal = sum((Decimal(str(i.subtotal)) for i in self.itens.all()), Decimal('0.00'))
+        desconto = max(Decimal(str(self.desconto or 0)), Decimal('0.00'))
+        adicional = max(Decimal(str(self.valor_adicional or 0)), Decimal('0.00'))
+        self.valor_subtotal = subtotal
+        self.valor_total = max(Decimal('0.00'), subtotal - desconto + adicional)
+        if salvar:
+            self.save(update_fields=['valor_subtotal', 'valor_total', 'data_atualizacao'])
+        return self.valor_total
+
+    def __str__(self):
+        return f"{self.codigo} - {self.nome_cliente_exibicao} (R$ {self.valor_total})"
+
+
+class ItemOrcamento(models.Model):
+    orcamento = models.ForeignKey(Orcamento, related_name='itens', on_delete=models.CASCADE)
+    produto = models.ForeignKey(Produto, null=True, blank=True, on_delete=models.SET_NULL, verbose_name="Produto")
+    nome_produto = models.CharField(max_length=150, blank=True, default="", verbose_name="Nome do Produto")
+    quantidade = models.PositiveIntegerField(verbose_name="Quantidade")
+    preco_unitario = models.DecimalField(max_digits=10, decimal_places=2, verbose_name="Preço Unitário (R$)")
+    subtotal = models.DecimalField(max_digits=10, decimal_places=2, verbose_name="Subtotal (R$)")
+
+    class Meta:
+        verbose_name = "Item do Orçamento"
+        verbose_name_plural = "Itens do Orçamento"
+
+    @property
+    def nome_exibicao(self):
+        if self.produto:
+            return self.produto.nome
+        return self.nome_produto or "Produto Excluído"
+
+    def __str__(self):
+        return f"{self.nome_exibicao} ({self.quantidade}x R$ {self.preco_unitario})"

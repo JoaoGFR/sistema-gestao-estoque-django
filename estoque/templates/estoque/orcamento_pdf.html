@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Orçamento {{ orcamento.codigo }}</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.10.0/font/bootstrap-icons.css">
+    <style>
+        body {
+            font-family: 'Inter', Arial, sans-serif;
+            background-color: #f1f3f5;
+            color: #222222;
+            -webkit-print-color-adjust: exact !important;
+            print-color-adjust: exact !important;
+        }
+        .a4-container {
+            width: 210mm;
+            min-height: 297mm;
+            padding: 15mm;
+            margin: 10px auto;
+            background: #ffffff;
+            border: 1px solid #d3d3d3;
+            box-shadow: 0 0 5px rgba(0, 0, 0, 0.1);
+            position: relative;
+        }
+        .cabecalho { border-bottom: 2px solid #212529; padding-bottom: 10px; margin-bottom: 14px; }
+        .tabela-itens th { background: #f1f3f5 !important; font-size: 12px; text-transform: uppercase; }
+        .tabela-itens td, .tabela-itens th { padding: 6px 8px; font-size: 13px; }
+        .carimbo {
+            display: inline-block; border: 2px solid #b02a37; color: #b02a37;
+            padding: 2px 10px; font-weight: 700; letter-spacing: 1px; transform: rotate(-3deg);
+        }
+        .aviso-fiscal { font-size: 11px; color: #6c757d; border-top: 1px dashed #adb5bd; margin-top: 24px; padding-top: 8px; }
+        @media print {
+            @page { size: A4 portrait; margin: 10mm; }
+            body { background: none !important; color: #000000 !important; }
+            .a4-container {
+                width: 100% !important; min-height: auto !important; margin: 0 !important;
+                padding: 0 !important; border: none !important; box-shadow: none !important;
+            }
+            .no-print { display: none !important; }
+            tr { page-break-inside: avoid; }
+        }
+    </style>
+</head>
+<body>
+
+    <div class="container text-center my-3 no-print">
+        <button onclick="window.print();" class="btn btn-primary fw-bold shadow-sm rounded-pill px-4">
+            <i class="bi bi-printer-fill me-1"></i> Imprimir / Salvar PDF
+        </button>
+        <a href="{% url 'detalhe_orcamento' orcamento.pk %}" class="btn btn-outline-secondary rounded-pill px-4 ms-2">Voltar</a>
+        {% if modo_pdf %}
+        <div class="alert alert-info mt-3 mb-0 small d-inline-block">
+            <i class="bi bi-info-circle me-1"></i> Na janela de impressão, escolha <strong>Salvar como PDF</strong> como destino.
+        </div>
+        {% endif %}
+    </div>
+
+    <div class="a4-container">
+
+        <div class="cabecalho d-flex justify-content-between align-items-start">
+            <div>
+                <h1 class="h4 fw-bold mb-0">{{ empresa.nome }}</h1>
+                {% if empresa.cnpj %}<div class="small text-muted">CNPJ: {{ empresa.cnpj }}</div>{% endif %}
+            </div>
+            <div class="text-end">
+                <div class="h5 fw-bold mb-0">ORÇAMENTO</div>
+                <div class="fw-semibold">{{ orcamento.codigo }}</div>
+                {% if orcamento.status == 'CANCELADO' %}<div class="carimbo mt-1">CANCELADO</div>{% endif %}
+                {% if orcamento.status == 'CONVERTIDO' %}<div class="carimbo mt-1" style="color:#146c43;border-color:#146c43;">CONVERTIDO EM VENDA</div>{% endif %}
+            </div>
+        </div>
+
+        <div class="row mb-3 small">
+            <div class="col-7">
+                <div class="text-muted">Cliente</div>
+                <div class="fw-semibold">{{ orcamento.nome_cliente_exibicao }}</div>
+                {% if orcamento.cliente and orcamento.cliente.telefone %}<div>Tel.: {{ orcamento.cliente.telefone }}</div>{% endif %}
+                {% if orcamento.cliente and orcamento.cliente.cpf_cnpj %}<div>CPF/CNPJ: {{ orcamento.cliente.cpf_cnpj }}</div>{% endif %}
+            </div>
+            <div class="col-5 text-end">
+                <div><span class="text-muted">Emissão:</span> {{ orcamento.data_criacao|date:"d/m/Y" }}</div>
+                <div><span class="text-muted">Válido até:</span> {% if orcamento.validade_ate %}<strong>{{ orcamento.validade_ate|date:"d/m/Y" }}</strong>{% else %}Sem prazo{% endif %}</div>
+                {% if orcamento.usuario %}<div><span class="text-muted">Vendedor:</span> {{ orcamento.usuario.get_full_name|default:orcamento.usuario.username }}</div>{% endif %}
+            </div>
+        </div>
+
+        <table class="table table-bordered tabela-itens mb-3">
+            <thead>
+                <tr>
+                    <th style="width:6%">#</th>
+                    <th>Descrição</th>
+                    <th class="text-end" style="width:10%">Qtd</th>
+                    <th class="text-end" style="width:18%">Preço unit.</th>
+                    <th class="text-end" style="width:18%">Subtotal</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for item in itens %}
+                <tr>
+                    <td>{{ forloop.counter }}</td>
+                    <td>{{ item.nome_exibicao }}</td>
+                    <td class="text-end">{{ item.quantidade }}</td>
+                    <td class="text-end">R$ {{ item.preco_unitario|floatformat:"2g" }}</td>
+                    <td class="text-end">R$ {{ item.subtotal|floatformat:"2g" }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+
+        <div class="row justify-content-end">
+            <div class="col-6">
+                <table class="table table-sm table-borderless mb-0">
+                    <tr><td class="text-muted">Subtotal</td><td class="text-end">R$ {{ orcamento.valor_subtotal|floatformat:"2g" }}</td></tr>
+                    {% if orcamento.desconto > 0 %}
+                    <tr><td class="text-muted">Desconto</td><td class="text-end">- R$ {{ orcamento.desconto|floatformat:"2g" }}</td></tr>
+                    {% endif %}
+                    {% if orcamento.valor_adicional > 0 %}
+                    <tr><td class="text-muted">{{ orcamento.descricao_adicional|default:"Acréscimo" }}</td><td class="text-end">+ R$ {{ orcamento.valor_adicional|floatformat:"2g" }}</td></tr>
+                    {% endif %}
+                    <tr class="border-top border-dark"><td class="fw-bold fs-5">TOTAL</td><td class="text-end fw-bold fs-5">R$ {{ orcamento.valor_total|floatformat:"2g" }}</td></tr>
+                </table>
+            </div>
+        </div>
+
+        {% if orcamento.observacoes %}
+        <div class="mt-3 small">
+            <div class="text-muted">Observações</div>
+            <div>{{ orcamento.observacoes|linebreaksbr }}</div>
+        </div>
+        {% endif %}
+
+        <div class="aviso-fiscal">
+            Orçamento sem valor fiscal. Valores sujeitos à disponibilidade de estoque e válidos até a data indicada.
+        </div>
+    </div>
+
+</body>
+</html>

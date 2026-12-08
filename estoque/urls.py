@@ -125,4 +125,13 @@ urlpatterns = [
     path('superadmin/pagamento/<int:pk>/salvar-order-id/', views.salvar_order_id_pagamento_superadmin, name='salvar_order_id_pagamento_superadmin'),
     path('superadmin/executar-migracoes/', views.executar_migracoes_superadmin, name='executar_migracoes_superadmin'),
     path('superadmin/pagamento-teste-1-real/', views.iniciar_checkout_teste_superadmin, name='iniciar_checkout_teste_superadmin'),
+
+    # --- ORÇAMENTOS / PRÉ-VENDA ---
+    path('orcamentos/', views.lista_orcamentos, name='lista_orcamentos'),
+    path('orcamentos/novo/', views.criar_orcamento, name='criar_orcamento'),
+    path('orcamentos/editar/<int:pk>/', views.editar_orcamento, name='editar_orcamento'),
+    path('orcamentos/<int:pk>/', views.detalhe_orcamento, name='detalhe_orcamento'),
+    path('orcamentos/<int:pk>/imprimir/', views.imprimir_orcamento, name='imprimir_orcamento'),
+    path('orcamentos/<int:pk>/cancelar/', views.cancelar_orcamento, name='cancelar_orcamento'),
+    path('orcamentos/<int:pk>/renovar/', views.renovar_orcamento, name='renovar_orcamento'),
 ]

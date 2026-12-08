@@ -8,6 +8,38 @@
     </a>
 </div>
 
+<div class="card shadow-sm mb-3">
+    <div class="card-body py-3">
+        <form method="get" class="row g-2 align-items-center">
+            <div class="col-12 col-md-8">
+                <div class="input-group">
+                    <span class="input-group-text bg-white"><i class="bi bi-search text-muted"></i></span>
+                    <input type="text" name="q" class="form-control border-start-0"
+                           placeholder="Buscar por produto, SKU, EAN, lote, fornecedor ou nota fiscal..."
+                           value="{{ query|default:'' }}">
+                </div>
+            </div>
+            <div class="col-12 col-md-4 d-flex gap-2">
+                <button type="submit" class="btn btn-primary">
+                    <i class="bi bi-search me-1"></i> Buscar
+                </button>
+                {% if query %}
+                <a href="{% url 'lista_lotes' %}" class="btn btn-outline-secondary">
+                    <i class="bi bi-x-circle me-1"></i> Limpar
+                </a>
+                {% endif %}
+            </div>
+        </form>
+        <div class="small text-muted mt-2">
+            {% if query %}
+                {{ total_resultados }} resultado{{ total_resultados|pluralize }} para "<strong>{{ query }}</strong>"
+            {% else %}
+                {{ total_resultados }} entrada{{ total_resultados|pluralize }} registrada{{ total_resultados|pluralize }}
+            {% endif %}
+        </div>
+    </div>
+</div>
+
 <div class="card shadow-sm">
     <div class="table-responsive">
         <table class="table table-hover align-middle mb-0">
@@ -23,7 +55,7 @@
                     <th class="text-end">Ações</th> </tr>
             </thead>
             <tbody>
-                {% for lote in lotes %}
+                {% for lote in page_obj %}
                 <tr>
                     <td class="fw-bold">{{ lote.produto.nome }}</td>
                     <td><span class="badge bg-secondary">{{ lote.numero_lote }}</span></td>
@@ -74,11 +106,33 @@
                 </tr>
                 {% empty %}
                 <tr>
-                    <td colspan="8" class="text-center py-4 text-muted">Nenhuma entrada registrada.</td>
+                    <td colspan="8" class="text-center py-4 text-muted">{% if query %}Nenhuma entrada encontrada para "{{ query }}".{% else %}Nenhuma entrada registrada.{% endif %}</td>
                 </tr>
                 {% endfor %}
             </tbody>
         </table>
     </div>
+
+    {% if page_obj.has_other_pages %}
+    <div class="card-footer bg-white py-3 border-0">
+        <nav aria-label="Paginação das Entradas">
+            <ul class="pagination justify-content-center mb-0">
+                {% if page_obj.has_previous %}
+                <li class="page-item">
+                    <a class="page-link" href="?page={{ page_obj.previous_page_number }}{% if query %}&q={{ query|urlencode }}{% endif %}">Anterior</a>
+                </li>
+                {% endif %}
+                <li class="page-item disabled">
+                    <span class="page-link">Página {{ page_obj.number }} de {{ page_obj.paginator.num_pages }}</span>
+                </li>
+                {% if page_obj.has_next %}
+                <li class="page-item">
+                    <a class="page-link" href="?page={{ page_obj.next_page_number }}{% if query %}&q={{ query|urlencode }}{% endif %}">Próxima</a>
+                </li>
+                {% endif %}
+            </ul>
+        </nav>
+    </div>
+    {% endif %}
 </div>
 {% endblock %}

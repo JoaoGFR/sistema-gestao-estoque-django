@@ -1,0 +1,124 @@
+{% extends 'estoque/base.html' %}
+
+{% block content %}
+<div class="container-fluid py-2">
+
+    <div class="d-flex flex-wrap justify-content-between align-items-center mb-4 pb-2 border-bottom">
+        <div>
+            <nav aria-label="breadcrumb">
+                <ol class="breadcrumb mb-1">
+                    <li class="breadcrumb-item"><a href="{% url 'dashboard' %}" class="text-decoration-none">Início</a></li>
+                    <li class="breadcrumb-item active" aria-current="page">Orçamentos</li>
+                </ol>
+            </nav>
+            <h2 class="h3 fw-bold mb-0 text-dark d-flex align-items-center gap-2">
+                <i class="bi bi-file-earmark-text text-primary"></i> Orçamentos / Pré-venda
+            </h2>
+        </div>
+        <div class="mt-2 mt-md-0">
+            <a href="{% url 'criar_orcamento' %}" class="btn btn-primary shadow-sm fw-semibold">
+                <i class="bi bi-plus-lg me-1"></i> Novo Orçamento
+            </a>
+        </div>
+    </div>
+
+    <div class="card border-0 shadow-sm rounded-3 mb-3">
+        <div class="card-body">
+            <form method="get" class="row g-2 align-items-end">
+                <div class="col-12 col-md-6">
+                    <label for="q" class="form-label small text-muted mb-1">Buscar</label>
+                    <div class="input-group">
+                        <span class="input-group-text"><i class="bi bi-search"></i></span>
+                        <input type="text" id="q" name="q" value="{{ query }}" class="form-control"
+                               placeholder="Código, cliente ou observação" maxlength="100">
+                    </div>
+                </div>
+                <div class="col-12 col-md-3">
+                    <label for="status" class="form-label small text-muted mb-1">Status</label>
+                    <select id="status" name="status" class="form-select">
+                        <option value="" {% if not status_filtro %}selected{% endif %}>Todos</option>
+                        <option value="ABERTO" {% if status_filtro == 'ABERTO' %}selected{% endif %}>Em aberto</option>
+                        <option value="EXPIRADO" {% if status_filtro == 'EXPIRADO' %}selected{% endif %}>Expirados</option>
+                        <option value="CONVERTIDO" {% if status_filtro == 'CONVERTIDO' %}selected{% endif %}>Convertidos em venda</option>
+                        <option value="CANCELADO" {% if status_filtro == 'CANCELADO' %}selected{% endif %}>Cancelados</option>
+                    </select>
+                </div>
+                <div class="col-12 col-md-3 d-flex gap-2">
+                    <button type="submit" class="btn btn-primary flex-fill"><i class="bi bi-funnel me-1"></i> Filtrar</button>
+                    {% if query or status_filtro %}
+                    <a href="{% url 'lista_orcamentos' %}" class="btn btn-outline-secondary">Limpar</a>
+                    {% endif %}
+                </div>
+            </form>
+            <div class="small text-muted mt-2">{{ total_resultados }} orçamento{{ total_resultados|pluralize }} encontrado{{ total_resultados|pluralize }}.</div>
+        </div>
+    </div>
+
+    <div class="card border-0 shadow-sm rounded-3">
+        <div class="table-responsive">
+            <table class="table table-hover align-middle mb-0">
+                <thead class="table-light">
+                    <tr>
+                        <th>Código</th>
+                        <th>Cliente</th>
+                        <th>Criado em</th>
+                        <th>Válido até</th>
+                        <th class="text-end">Total</th>
+                        <th>Status</th>
+                        <th class="text-end">Ações</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for o in page_obj %}
+                    <tr>
+                        <td><a href="{% url 'detalhe_orcamento' o.pk %}" class="fw-bold text-decoration-none">{{ o.codigo }}</a></td>
+                        <td>{{ o.nome_cliente_exibicao }}</td>
+                        <td>{{ o.data_criacao|date:"d/m/Y H:i" }}</td>
+                        <td>{% if o.validade_ate %}{{ o.validade_ate|date:"d/m/Y" }}{% else %}<span class="text-muted">-</span>{% endif %}</td>
+                        <td class="text-end fw-semibold">R$ {{ o.valor_total|floatformat:"2g" }}</td>
+                        <td>
+                            {% if o.status == 'ABERTO' and o.esta_expirado or o.status == 'EXPIRADO' %}
+                                <span class="badge bg-warning text-dark">Expirado</span>
+                            {% elif o.status == 'ABERTO' %}
+                                <span class="badge bg-primary">Em aberto</span>
+                            {% elif o.status == 'CONVERTIDO' %}
+                                <span class="badge bg-success">Convertido</span>
+                            {% else %}
+                                <span class="badge bg-secondary">Cancelado</span>
+                            {% endif %}
+                        </td>
+                        <td class="text-end">
+                            <a href="{% url 'detalhe_orcamento' o.pk %}" class="btn btn-sm btn-outline-primary" title="Ver detalhes"><i class="bi bi-eye"></i></a>
+                            {% if o.pode_editar %}
+                            <a href="{% url 'editar_orcamento' o.pk %}" class="btn btn-sm btn-outline-warning" title="Editar"><i class="bi bi-pencil-fill"></i></a>
+                            {% endif %}
+                            <a href="{% url 'imprimir_orcamento' o.pk %}" target="_blank" rel="noopener" class="btn btn-sm btn-outline-secondary" title="Imprimir"><i class="bi bi-printer"></i></a>
+                        </td>
+                    </tr>
+                    {% empty %}
+                    <tr>
+                        <td colspan="7" class="text-center py-4 text-muted">
+                            {% if query or status_filtro %}Nenhum orçamento encontrado com os filtros informados.{% else %}Nenhum orçamento criado ainda.{% endif %}
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+    {% if page_obj.has_other_pages %}
+    <nav class="mt-3" aria-label="Paginação">
+        <ul class="pagination justify-content-center mb-0">
+            {% if page_obj.has_previous %}
+            <li class="page-item"><a class="page-link" href="?page={{ page_obj.previous_page_number }}{% if query %}&q={{ query|urlencode }}{% endif %}{% if status_filtro %}&status={{ status_filtro }}{% endif %}">&laquo;</a></li>
+            {% endif %}
+            <li class="page-item disabled"><span class="page-link">Página {{ page_obj.number }} de {{ page_obj.paginator.num_pages }}</span></li>
+            {% if page_obj.has_next %}
+            <li class="page-item"><a class="page-link" href="?page={{ page_obj.next_page_number }}{% if query %}&q={{ query|urlencode }}{% endif %}{% if status_filtro %}&status={{ status_filtro }}{% endif %}">&raquo;</a></li>
+            {% endif %}
+        </ul>
+    </nav>
+    {% endif %}
+</div>
+{% endblock %}
