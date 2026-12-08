@@ -1,4 +1,5 @@
 {% extends 'estoque/base.html' %}
+{% load orcamento_extras %}
 
 {% block content %}
 <div class="container-fluid py-2">
@@ -338,7 +339,7 @@
                                     </td>
                                     <td class="text-center pe-3">
                                         {% if lote.nota_fiscal %}
-                                            <a href="{{ lote.nota_fiscal.url }}" target="_blank" class="btn btn-sm btn-outline-primary py-0 px-2" title="Visualizar Nota Fiscal">
+                                            <a href="{% url 'ver_nota_fiscal' lote.pk %}" target="_blank" rel="noopener" class="btn btn-sm btn-outline-primary py-0 px-2" title="Visualizar Nota Fiscal">
                                                 <i class="bi bi-file-earmark-pdf"></i> NF
                                             </a>
                                         {% elif lote.numero_nota_fiscal %}
@@ -400,7 +401,7 @@
                                     </td>
                                     <td class="text-end fw-semibold text-dark">
                                         {% if saida.valor_venda %}
-                                            R$ {{ saida.valor_venda|floatformat:2 }}
+                                            R$ {{ saida.valor_venda|preco4 }}
                                         {% else %}
                                             <span class="text-muted small">-</span>
                                         {% endif %}

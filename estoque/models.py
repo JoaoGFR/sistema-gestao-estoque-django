@@ -277,7 +277,7 @@ class SaidaEstoque(models.Model):
     motivo = models.CharField(max_length=200)
     data = models.DateTimeField(auto_now_add=True)
     usuario = models.ForeignKey(User, on_delete=models.SET_NULL, null=True)
-    valor_venda = models.DecimalField(max_digits=10, decimal_places=2, default=0.00, null=True, blank=True, verbose_name="Valor de Venda (Unitário)")
+    valor_venda = models.DecimalField(max_digits=14, decimal_places=4, default=0.00, null=True, blank=True, verbose_name="Valor de Venda (Unitário)")
     lote = models.ForeignKey(Lote, on_delete=models.SET_NULL, null=True, blank=True, verbose_name="Lote de Origem")
     codigo_grupo = models.CharField(max_length=32, blank=True, null=True, db_index=True, verbose_name="Código da Baixa Agrupada")
 
@@ -611,7 +611,7 @@ class ItemVenda(models.Model):
     nome_produto = models.CharField(max_length=150, blank=True, null=True, verbose_name="Nome do Produto")
     lote = models.ForeignKey(Lote, null=True, blank=True, on_delete=models.SET_NULL, verbose_name="Lote de Origem")
     quantidade = models.IntegerField(verbose_name="Quantidade")
-    preco_unitario = models.DecimalField(max_digits=10, decimal_places=2, verbose_name="Preço Unitário (R$)")
+    preco_unitario = models.DecimalField(max_digits=14, decimal_places=4, verbose_name="Preço Unitário (R$)")
     subtotal = models.DecimalField(max_digits=10, decimal_places=2, verbose_name="Subtotal (R$)")
     saida_estoque = models.ForeignKey(SaidaEstoque, null=True, blank=True, on_delete=models.SET_NULL, related_name='itens_venda')
 
@@ -957,7 +957,9 @@ class ItemOrcamento(models.Model):
     produto = models.ForeignKey(Produto, null=True, blank=True, on_delete=models.SET_NULL, verbose_name="Produto")
     nome_produto = models.CharField(max_length=150, blank=True, default="", verbose_name="Nome do Produto")
     quantidade = models.PositiveIntegerField(verbose_name="Quantidade")
-    preco_unitario = models.DecimalField(max_digits=10, decimal_places=2, verbose_name="Preço Unitário (R$)")
+    # 4 casas: permite preço quebrado (ex.: R$ 496,00 a dúzia = 41,3333 por unidade).
+    # O subtotal do item continua arredondado a 2 casas.
+    preco_unitario = models.DecimalField(max_digits=14, decimal_places=4, verbose_name="Preço Unitário (R$)")
     subtotal = models.DecimalField(max_digits=10, decimal_places=2, verbose_name="Subtotal (R$)")
 
     class Meta:

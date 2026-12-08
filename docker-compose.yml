@@ -32,6 +32,9 @@ services:
         condition: service_healthy
     env_file:
       - .env
+    volumes:
+      - media_data:/app/media
 
 volumes:
-  postgres_data:
+  postgres_data:
+  media_data:

@@ -25,14 +25,16 @@ Sistema web de gestão de estoque, empréstimos, vendas (PDV), crediário, simul
   - `middleware.py`: `AssinaturaMiddleware`, que controla trial, vigência e bloqueio.
   - `decorators.py`: `@requer_modulo`.
   - `context_processors.py`: expõe `modulos` por empresa.
-  - `migrations/`: migrações 0001 a 0022.
-  - `tests.py`: testes com Django `TestCase`.
+  - `migrations/`: migrações 0001 a 0024.
+  - `tests.py`: testes com Django `TestCase`. `test_notas_fiscais.py` (nota fiscal) também é descoberto por `manage.py test estoque`.
+  - `views_notas.py`: `ver_nota_fiscal`, download protegido do anexo da entrada (rota `estoque/nota-fiscal/<pk>/`).
+  - `templatetags/orcamento_extras.py`: filtro `preco4` (preço unitário com 2 a 4 casas).
   - `templates/estoque/`: templates. Login fica em `templates/registration/login.html`.
   - Orçamentos (pré-venda): modelos `Orcamento` e `ItemOrcamento` em `models.py`, views `*_orcamento` no fim de `views.py` (rotas `orcamentos/...` em `urls.py`) e templates `lista_orcamentos`, `form_orcamento`, `detalhe_orcamento` e `orcamento_pdf`.
 - `backups/`: dumps JSON com dados reais. Não versionar.
-- `media/notas_fiscais/`: uploads de notas fiscais. Não versionar.
+- `media/notas_fiscais/`: uploads de notas fiscais. Não versionar. O `docker-compose.yml` monta o volume `media_data:/app/media` para os anexos sobreviverem à recriação do container.
 - `staticfiles/`: saída do `collectstatic`. Gerada, não editar à mão.
-- `MAPA_SISTEMA.md`: índice antigo de rotas, modelos e templates. Está desatualizado: diz 34 rotas, mas há 83 em `estoque/urls.py`. Confira com `grep` antes de confiar nos números de linha.
+- `MAPA_SISTEMA.md`: índice antigo de rotas, modelos e templates. Está desatualizado: a tabela rápida de views não lista todas as rotas (há 91 `path(` em `estoque/urls.py`). Confira com `grep` antes de confiar nos números de linha.
 
 ## Comandos
 
@@ -86,6 +88,9 @@ Build da imagem: `docker build -t joaogfro/sistema-estoque:<versão> .`. Antes d
 - Conversão em venda: só pelo PDV, abrindo `vendas/nova/?orcamento=<id>`. O formulário envia o campo oculto `orcamento_id` e `registrar_venda` marca o orçamento como `CONVERTIDO` e grava `venda` na mesma transação da venda, relendo-o com `select_for_update()`. Se a venda de origem for cancelada (`cancelar_venda`), o orçamento volta para `ABERTO` com `venda=None` na mesma transação do estorno e pode ser convertido de novo. Não duplique a lógica de estoque ou pagamento fora do PDV.
 - PDF do orçamento: impressão do navegador (`window.print()` em `orcamento_pdf.html`, A4). Não há biblioteca de PDF no projeto.
 - Busca em Entradas: `lista_lotes` aceita `?q=` (produto, SKU, EAN, lote, fornecedor, nota fiscal), pagina de 20 em 20 e preserva `q` nos links.
+- Preço no orçamento: `ItemOrcamento.preco_unitario` tem 4 casas (`max_digits=14`, migração 0023) para aceitar preço quebrado (ex.: 41,3333 × 120 = 4.960,00). Subtotal do item, subtotal, desconto, acréscimo e total têm 2 casas. O arredondamento é `ROUND_HALF_UP`. O PDV (`registrar_venda`) usa a mesma regra em `Decimal`: preço unitário com 4 casas, subtotal do item e total com 2 casas `ROUND_HALF_UP`, e em baixa por vários lotes a última parte recebe o resto, para a soma bater com o subtotal do item. `ItemVenda.preco_unitario` e `SaidaEstoque.valor_venda` também têm 4 casas (migração 0024); os templates mostram o preço com o filtro `preco4`. O JS do PDV usa `calcSubtotal` (aritmética inteira) e `escHtml` ao montar o carrinho.
+- Produtos no orçamento: o formulário lista TODOS os produtos ativos da empresa, no mesmo critério do PDV, com os marcados "para venda" primeiro. `disponivel_venda` não bloqueia orçamento nem conversão em venda.
+- Nota fiscal (anexo da entrada): o `/media/` NÃO é público; só é servido por `static()` com `DEBUG=True` em `setup/urls.py`. Em templates, nunca use `lote.nota_fiscal.url`: use `{% url 'ver_nota_fiscal' lote.pk %}`, que exige login e entrega apenas lotes da empresa do usuário. O upload é validado em `LoteForm.clean_nota_fiscal` (PDF, JPG ou PNG, até 5 MB, com conferência da assinatura do conteúdo).
 - Respostas JSON das APIs: use dicionários. Em sucesso, inclua `"status": "success"`.
 - Formulários: filtre os querysets de `Categoria` e `Localizacao` pela empresa dentro de `__init__`.
 - Comentários de segurança usam tags como `[SEGURANÇA M1]`. Mantenha essas tags ao editar código existente.
@@ -101,7 +106,10 @@ Build da imagem: `docker build -t joaogfro/sistema-estoque:<versão> .`. Antes d
 
 ## Armadilhas conhecidas
 
-- Quebras de linha mistas. CRLF: `views.py`, `urls.py`, `tests.py`, `base.html` e os templates de orçamento. LF: `models.py` e `form_venda.html`. Preserve a quebra de cada arquivo ao editar, senão o git mostra o arquivo inteiro como alterado.
+- Quebras de linha mistas. Na pasta de trabalho do usuário: CRLF em `views.py`, `urls.py`, `tests.py`, `base.html` e nos templates de orçamento; LF em `form_venda.html`. Preserve a quebra de cada arquivo ao editar (edite em modo binário), senão o git mostra o arquivo inteiro como alterado.
+- Quebras de linha no git: o repositório mistura blobs em LF e em CRLF. No histórico, `views.py` e `urls.py` estão em CRLF, enquanto `tests.py`, `base.html` e `lista_lotes.html` estão em LF. O Git do Windows do usuário usa `core.autocrlf=true`. Ao commitar a partir de um shell Linux, confira `git diff --cached --stat` para não registrar arquivos inteiros como alterados e normalize cada arquivo para a quebra que ele tem no `HEAD` (`git show HEAD:<arquivo> | grep -c $'\r'`).
+- `Produto.disponivel_venda` vem DESLIGADO por padrão no cadastro. Não use esse campo para esconder produtos de telas de venda ou de orçamento, ou a lista aparece vazia para quem não marcou nenhum produto.
+- A nota fiscal anexada não persiste na Vercel: o disco é efêmero. No Docker ela persiste só com o volume `media_data`.
 - `Lote.status = 'VENCIDO'` existe nas opções do campo, mas nenhum código o atribui. Para lotes vencidos, filtre por `data_validade`.
 - `setup/wsgi.py` executa `migrate` automaticamente ao ser importado. Em serverless, isso acontece na inicialização.
 - `views.py` tem DDL manual em `_garantir_coluna_order_id`. Se alterar `PagamentoAssinatura`, revise esse helper.

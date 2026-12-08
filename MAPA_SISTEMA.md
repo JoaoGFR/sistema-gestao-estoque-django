@@ -49,6 +49,7 @@ Arquivo: [`estoque/views.py`](file:///c:/sistemaestoque/estoque/views.py)
 | [`excluir_produto`](file:///c:/sistemaestoque/estoque/views.py#L372-L417) | L372-417 | `/excluir/<int:pk>/` | GET, POST | `@login_required`, `@transaction.atomic` | Exclusão segura com opção de inativação e preservação do histórico de vendas |
 | [`alternar_status_produto`](file:///c:/sistemaestoque/estoque/views.py#L419-L428) | L419-428 | `/produto/<int:pk>/status/` | POST | `@login_required` | Ativação / Inativação rápida de produto com 1 clique |
 | [`lista_lotes`](file:///c:/sistemaestoque/estoque/views.py#L247-L251) | L247-251 | `/estoque/entradas/` | GET | `@login_required` | Tabela histórica de lotes de entrada da empresa |
+| `ver_nota_fiscal` (em `estoque/views_notas.py`; localize com `grep -n "def ver_nota_fiscal" estoque/views_notas.py`) | - | `/estoque/nota-fiscal/<int:pk>/` | GET, HEAD | `@login_required`, escopo por empresa | Entrega o anexo da nota fiscal do lote (PDF, PNG e JPG abrem no navegador; outros tipos só baixam); arquivo ausente: mensagem e volta para a lista |
 | [`entrada_estoque`](file:///c:/sistemaestoque/estoque/views.py#L253-L269) | L253-269 | `/estoque/nova-entrada/` | GET, POST | `@login_required` | Registro de novo lote com NF (upload) e quantidades |
 | [`registrar_saida`](file:///c:/sistemaestoque/estoque/views.py#L273-L473) | L273-473 | `/saidas/nova/` | GET, POST | `@login_required`, `@transaction.atomic` | Baixas de estoque: Suporte a Múltiplos Itens (carrinho) ou lote individual |
 | [`lista_saidas`](file:///c:/sistemaestoque/estoque/views.py#L475-L481) | L475-481 | `/saidas/` | GET | `@login_required` | Histórico de saídas de estoque com tag de baixa agrupada |
@@ -170,6 +171,11 @@ Arquivo: [`estoque/views.py`](file:///c:/sistemaestoque/estoque/views.py)
 - **`lista_lotes(request)`** [`L247-251`](file:///c:/sistemaestoque/estoque/views.py#L247-L251) (números de linha antigos; localize com `grep -n "def lista_lotes"`):
   - *Busca:* parâmetro `q` com `icontains` em produto (nome, SKU, EAN), `numero_lote`, `fornecedor` e `numero_nota_fiscal`, sempre filtrado por `produto__empresa`. Usa `select_related('produto')`, ordena por `-data_entrada` e `-pk`, e pagina de 20 em 20 (contexto: `page_obj`, `query`, `total_resultados`).
   - *Template:* [`estoque/lista_lotes.html`](file:///c:/sistemaestoque/estoque/templates/estoque/lista_lotes.html).
+  - *Nota fiscal:* o botão NF usa `{% url 'ver_nota_fiscal' lote.pk %}` (também em `editar_lote.html` e `historico_produto.html`), nunca `lote.nota_fiscal.url`, porque o `/media/` não é público em produção.
+- **`ver_nota_fiscal(request, pk)`** (`estoque/views_notas.py`):
+  - *Segurança:* `@login_required`, `@require_safe`, `get_object_or_404(Lote, pk=pk, produto__empresa=empresa)`. O arquivo é aberto pelo storage do Django (nunca por caminho montado à mão), com `X-Content-Type-Options: nosniff` e `Cache-Control: private, no-cache`. Só `.pdf`, `.png`, `.jpg` e `.jpeg` abrem no navegador; qualquer outra extensão vira `attachment`.
+  - *Upload:* `LoteForm.clean_nota_fiscal` aceita PDF, JPG e PNG de até 5 MB e confere a assinatura do conteúdo. O campo do formulário tem `accept=".pdf,.jpg,.jpeg,.png"`.
+  - *Armazenamento:* `docker-compose.yml` monta o volume `media_data:/app/media`. Na Vercel o disco é efêmero e o anexo não persiste.
 - **`entrada_estoque(request)`** [`L253-269`](file:///c:/sistemaestoque/estoque/views.py#L253-L269):
   - *Upload:* Suporta arquivo de Nota Fiscal (`request.FILES`).
   - *Lógica de Inicialização:* Define `quantidade_atual = quantidade_inicial`.
@@ -340,8 +346,10 @@ Arquivo: `estoque/views.py` (seção no fim do arquivo). Todas as views usam `@l
 
 - *Helpers:* `_validar_dados_orcamento`, `_pode_gerir_orcamento`, `_contexto_form_orcamento`, `_estado_inicial_orcamento` e `_preparar_preload_orcamento` (pré-carga do PDV).
 - *Status:* `ABERTO`, `CONVERTIDO`, `CANCELADO`, `EXPIRADO`. `EXPIRADO` é calculado por `Orcamento.esta_expirado`, não gravado. Orçamento não reserva estoque.
-- *Conversão em venda:* o botão leva a `registrar_venda` com `?orcamento=<id>`. O PDV pré-carrega itens (preço do orçamento, lote automático FEFO/FIFO), cliente, desconto e acréscimo, e inclui o campo oculto `orcamento_id`. No POST, dentro da transação da venda, o orçamento é relido com `select_for_update()`, e se estiver ABERTO vira `CONVERTIDO` com `venda` preenchida. Se não estiver ABERTO, a venda inteira é revertida. Produtos inativos ou fora de `disponivel_venda` não são pré-carregados e geram aviso. Quem não pode gerir o orçamento (`_pode_gerir_orcamento`) não recebe a pré-carga no GET e tem a venda recusada no POST. Se a venda gerada for cancelada em `cancelar_venda`, o orçamento volta para `ABERTO` com `venda=None` (mesma transação do estorno) e pode ser convertido de novo.
+- *Conversão em venda:* o botão leva a `registrar_venda` com `?orcamento=<id>`. O PDV pré-carrega itens (preço do orçamento, lote automático FEFO/FIFO), cliente, desconto e acréscimo, e inclui o campo oculto `orcamento_id`. No POST, dentro da transação da venda, o orçamento é relido com `select_for_update()`, e se estiver ABERTO vira `CONVERTIDO` com `venda` preenchida. Se não estiver ABERTO, a venda inteira é revertida. Produtos inativos, excluídos ou de outra empresa não são pré-carregados e geram aviso. `disponivel_venda` NÃO bloqueia a pré-carga: o PDV vende qualquer produto ativo. Quem não pode gerir o orçamento (`_pode_gerir_orcamento`) não recebe a pré-carga no GET e tem a venda recusada no POST. Se a venda gerada for cancelada em `cancelar_venda`, o orçamento volta para `ABERTO` com `venda=None` (mesma transação do estorno) e pode ser convertido de novo.
 - *Templates:* `lista_orcamentos.html`, `form_orcamento.html`, `detalhe_orcamento.html`, `orcamento_pdf.html` (impressão pelo navegador, sem biblioteca de PDF) e, no PDV, `form_venda.html` (faixa de aviso, `json_script` `preload-orcamento-data` e bloco JS de pré-carga).
+- *Produtos do formulário:* `_contexto_form_orcamento` lista todos os produtos ativos da empresa (mesmo critério do PDV), ordenados por `-disponivel_venda` e nome, com o marcador `para_venda` no JSON. `disponivel_venda` vem desligado por padrão no cadastro, por isso não pode ser usado como filtro.
+- *Preço com 4 casas:* `ItemOrcamento.preco_unitario` guarda 4 casas (migração `0023_alter_itemorcamento_preco_unitario`). `_decimal_orcamento` recebe o número de casas (4 para o preço unitário, 2 para os demais valores) e arredonda com `ROUND_HALF_UP`. O subtotal do item é `(preço × quantidade)` arredondado a 2 casas (ex.: 41,3333 × 120 = 4.960,00). O PDV (`registrar_venda`) aplica a mesma regra em `Decimal` (`ROUND_HALF_UP`; em vários lotes a última parte recebe o resto). `ItemVenda.preco_unitario` e `SaidaEstoque.valor_venda` também guardam 4 casas (migração `0024_alter_preco_venda_4_casas`). Os templates `detalhe_orcamento.html` e `orcamento_pdf.html` exibem o preço com o filtro `preco4` (`estoque/templatetags/orcamento_extras.py`), de 2 a 4 casas.
 - *Frontend:* a lista de produtos do formulário vem embutida via `json_script` (sem chamada AJAX); o carrinho é montado por DOM com `textContent`.
 
 ---
@@ -375,7 +383,7 @@ Arquivo: [`estoque/models.py`](file:///c:/sistemaestoque/estoque/models.py)
 | **`PagamentoAssinatura`**| L529-575 | `empresa`, `valor`, `metodo`, `status`, `mp_order_id`, `mp_preference_id`, `mp_payment_id`, `mp_init_point`, `dias_concedidos`, `data_criacao`, `data_confirmacao`, `observacoes` | `empresa` (FK `Empresa`) | `@property order_id_exibicao`<br>`__str__` |
 | **`HistoricoPreco`**| L579-605 | `empresa`, `produto`, `preco_anterior`, `preco_novo`, `usuario`, `data_alteracao`, `motivo` | `empresa` (FK), `produto` (FK), `usuario` (FK Null `User`) | `@property variacao_valor`<br>`@property variacao_percentual`<br>`__str__` |
 | **`Orcamento`** | ver `grep -n "class Orcamento" estoque/models.py` | `codigo` (`OR-AAMMDD-XXXXXX`), `cliente_nome_avulso`, `validade_ate` (padrão hoje + 7 dias), `valor_subtotal`, `desconto`, `valor_adicional`, `descricao_adicional`, `valor_total`, `observacoes`, `status` (`ABERTO`, `CONVERTIDO`, `CANCELADO`, `EXPIRADO`) | `empresa` (FK), `cliente` (FK Null), `usuario` (FK Null), `venda` (1:1 Null, `related_name='orcamento_origem'`) | `@property esta_expirado`<br>`@property pode_editar`<br>`@property nome_cliente_exibicao`<br>`recalcular_totais()` |
-| **`ItemOrcamento`** | ver `grep -n "class ItemOrcamento" estoque/models.py` | `nome_produto`, `quantidade`, `preco_unitario`, `subtotal` | `orcamento` (FK, `related_name='itens'`), `produto` (FK Null) | `@property nome_exibicao` |
+| **`ItemOrcamento`** | ver `grep -n "class ItemOrcamento" estoque/models.py` | `nome_produto`, `quantidade`, `preco_unitario` (4 casas, `max_digits=14`), `subtotal` (2 casas) | `orcamento` (FK, `related_name='itens'`), `produto` (FK Null) | `@property nome_exibicao` |
 
 ---
 
@@ -409,7 +417,7 @@ Arquivo: [`estoque/forms.py`](file:///c:/sistemaestoque/estoque/forms.py)
   - `/accounts/` -> Sistema de Autenticação padrão do Django (`login`, `logout`, etc.)
   - `/` -> Include de [`estoque/urls.py`](file:///c:/sistemaestoque/estoque/urls.py)
 - Arquivo do App: [`estoque/urls.py`](file:///c:/sistemaestoque/estoque/urls.py)
-  - Mapeia 90 rotas (`path(`), incluindo as 7 de orçamento. A tabela rápida acima não lista todas: confira com `grep -n "path(" estoque/urls.py`.
+  - Mapeia 91 rotas (`path(`), incluindo as 7 de orçamento e a da nota fiscal (`ver_nota_fiscal`, importada de `estoque/views_notas.py`). A tabela rápida acima não lista todas: confira com `grep -n "path(" estoque/urls.py`.
 
 ---
 

@@ -1,5 +1,6 @@
 from django.urls import path
 from . import views
+from .views_notas import ver_nota_fiscal
 
 urlpatterns = [
     # --- PÚBLICO ---
@@ -134,4 +135,7 @@ urlpatterns = [
     path('orcamentos/<int:pk>/imprimir/', views.imprimir_orcamento, name='imprimir_orcamento'),
     path('orcamentos/<int:pk>/cancelar/', views.cancelar_orcamento, name='cancelar_orcamento'),
     path('orcamentos/<int:pk>/renovar/', views.renovar_orcamento, name='renovar_orcamento'),
+
+    # --- NOTA FISCAL (ANEXO) ---
+    path('estoque/nota-fiscal/<int:pk>/', ver_nota_fiscal, name='ver_nota_fiscal'),
 ]

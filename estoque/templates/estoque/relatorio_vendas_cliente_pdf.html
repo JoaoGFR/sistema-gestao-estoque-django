@@ -1,3 +1,4 @@
+{% load orcamento_extras %}
 <!DOCTYPE html>
 <html lang="pt-br">
 <head>
@@ -193,7 +194,7 @@
                                     {% for item in venda.itens.all %}
                                     <li>
                                         <span class="fw-semibold">{{ item.quantidade }}x</span> {{ item.nome_exibicao }}
-                                        <small class="text-muted">(R$ {{ item.preco_unitario|floatformat:2 }} un = R$ {{ item.subtotal|floatformat:2 }})</small>
+                                        <small class="text-muted">(R$ {{ item.preco_unitario|preco4 }} un = R$ {{ item.subtotal|floatformat:2 }})</small>
                                     </li>
                                     {% endfor %}
                                 </ul>

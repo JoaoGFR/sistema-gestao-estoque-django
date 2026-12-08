@@ -1,4 +1,5 @@
 from django import forms
+from django.core.files.uploadedfile import UploadedFile
 from django.contrib.auth.models import User
 from django.contrib.auth.password_validation import validate_password
 from .models import (
@@ -84,7 +85,7 @@ class LoteForm(forms.ModelForm):
             'data_fabricacao': forms.DateInput(format='%Y-%m-%d', attrs={'type': 'date', 'class': 'form-control'}),
             'data_validade': forms.DateInput(format='%Y-%m-%d', attrs={'type': 'date', 'class': 'form-control'}),
             'preco_compra': forms.NumberInput(attrs={'class': 'form-control', 'step': '0.01', 'placeholder': '0.00'}),
-            'nota_fiscal': forms.FileInput(attrs={'class': 'form-control'}),
+            'nota_fiscal': forms.FileInput(attrs={'class': 'form-control', 'accept': '.pdf,.jpg,.jpeg,.png'}),
         }
 
         labels = {
@@ -120,6 +121,58 @@ class LoteForm(forms.ModelForm):
         for field in self.fields:
             if field != 'nota_fiscal' and field != 'controla_lote':
                 self.fields[field].widget.attrs.update({'class': 'form-control'})
+
+    # [SEGURANCA] Valida apenas ARQUIVOS NOVOS enviados (ao editar sem novo upload o valor
+    # e o FieldFile existente e passa intacto).
+    NOTA_FISCAL_EXTENSOES = {
+        'pdf': 'PDF', 'jpg': 'JPG', 'jpeg': 'JPG', 'png': 'PNG',
+    }
+    NOTA_FISCAL_TAMANHO_MAX = 5 * 1024 * 1024  # 5 MB
+
+    @staticmethod
+    def _nome_seguro_upload(nome_original):
+        """
+        [SEGURANCA] Fica so com o ultimo componente do nome (separando por / e \\, como
+        enviam alguns navegadores e clientes) e remove NUL e caracteres de controle. Assim o
+        nome nunca carrega caminho (evita SuspiciousFileOperation no save e travessia).
+        """
+        import re
+        nome = re.split(r'[\\/]', str(nome_original or ''))[-1]
+        return ''.join(c for c in nome if ord(c) >= 32 and ord(c) != 127)
+
+    def clean_nota_fiscal(self):
+        arquivo = self.cleaned_data.get('nota_fiscal')
+        if not isinstance(arquivo, UploadedFile):
+            return arquivo
+
+        nome = self._nome_seguro_upload(arquivo.name)
+        if not nome:
+            raise forms.ValidationError('Nome de arquivo inválido. Renomeie o arquivo e tente novamente.')
+        base_nome, ponto, extensao = nome.lower().rpartition('.')
+        if ponto and not base_nome.strip():
+            raise forms.ValidationError('Nome de arquivo inválido: o arquivo precisa ter um nome antes da extensão (ex.: nota.pdf).')
+        familia = self.NOTA_FISCAL_EXTENSOES.get(extensao if ponto else '')
+        if not familia:
+            raise forms.ValidationError('Formato não permitido. Envie a nota fiscal em PDF, JPG ou PNG.')
+
+        if arquivo.size > self.NOTA_FISCAL_TAMANHO_MAX:
+            raise forms.ValidationError('O arquivo da nota fiscal deve ter no máximo 5 MB.')
+
+        arquivo.seek(0)
+        cabecalho = arquivo.read(1024)
+        arquivo.seek(0)
+        if familia == 'PDF':
+            conteudo_ok = b'%PDF-' in cabecalho
+        elif familia == 'PNG':
+            conteudo_ok = cabecalho.startswith(b'\x89PNG\r\n\x1a\n')
+        else:
+            conteudo_ok = cabecalho.startswith(b'\xff\xd8\xff')
+        if not conteudo_ok:
+            raise forms.ValidationError('O conteúdo do arquivo não corresponde ao formato informado. Envie um PDF, JPG ou PNG válido.')
+
+        # O nome gravado e o normalizado (sem caminho nem caracteres de controle).
+        arquivo.name = nome
+        return arquivo
 
     def clean(self):
         cleaned_data = super().clean()

@@ -1,4 +1,5 @@
 {% extends 'estoque/base.html' %}
+{% load orcamento_extras %}
 
 {% block content %}
 <div class="d-print-none mb-3">
@@ -171,7 +172,7 @@
                             {% elif mov.tipo_movimento == 'SAIDA' %}
                                 <span class="text-dark">{{ mov.motivo|default:"-" }}</span>
                                 {% if mov.valor_venda %}
-                                    <span class="badge bg-success-subtle text-success ms-1">R$ {{ mov.valor_venda }}</span>
+                                    <span class="badge bg-success-subtle text-success ms-1">R$ {{ mov.valor_venda|preco4 }}</span>
                                 {% endif %}
                             {% else %}
                                 <span>Solicitante: <strong>{{ mov.solicitante }}</strong></span>

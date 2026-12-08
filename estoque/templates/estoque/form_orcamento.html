@@ -69,7 +69,7 @@
                             </div>
                             <div class="col-5 col-md-2">
                                 <label for="inpPreco" class="form-label small text-muted mb-1">Preço (R$)</label>
-                                <input type="number" id="inpPreco" class="form-control" min="0" step="0.01" value="0.00">
+                                <input type="number" id="inpPreco" class="form-control" min="0" step="0.0001" value="0.00">
                             </div>
                             <div class="col-3 col-md-2 d-grid">
                                 <button type="button" id="btnAdicionar" class="btn btn-primary"><i class="bi bi-plus-lg"></i></button>
@@ -152,6 +152,12 @@ document.addEventListener('DOMContentLoaded', function () {
 
     const brl = v => 'R$ ' + (Number(v) || 0).toLocaleString('pt-BR', {minimumFractionDigits: 2, maximumFractionDigits: 2});
     const arred = v => Math.round((Number(v) || 0) * 100) / 100;
+    // Preço unitário aceita até 4 casas (ex.: 41,3333); subtotal, desconto e acréscimo seguem em 2.
+    const arred4 = v => Math.round((Number(v) || 0) * 10000) / 10000;
+    // Texto para <input type=number>: mínimo 2, máximo 4 casas (sem zeros desnecessários).
+    const precoInput = v => arred4(v).toFixed(4).replace(/0{1,2}$/, '');
+    // Texto de exibição pt-BR com 2 a 4 casas.
+    const brlPreco = v => 'R$ ' + (Number(v) || 0).toLocaleString('pt-BR', {minimumFractionDigits: 2, maximumFractionDigits: 4});
     const mostrarErro = msg => { erroJs.textContent = msg; erroJs.classList.remove('d-none'); window.scrollTo({top: 0, behavior: 'smooth'}); };
     const limparErro = () => erroJs.classList.add('d-none');
 
@@ -168,7 +174,7 @@ document.addEventListener('DOMContentLoaded', function () {
         produto_id: i.produto_id,
         nome: i.nome || '',
         quantidade: parseInt(i.quantidade, 10) || 1,
-        preco_unitario: arred(i.preco_unitario)
+        preco_unitario: arred4(i.preco_unitario)
     }));
 
     // Opções do seletor de produtos (textContent evita injeção de HTML)
@@ -178,14 +184,14 @@ document.addEventListener('DOMContentLoaded', function () {
     produtos.forEach(p => {
         const o = document.createElement('option');
         o.value = p.id;
-        o.textContent = p.nome + (p.sku ? ' (' + p.sku + ')' : '');
+        o.textContent = p.nome + (p.sku ? ' (' + p.sku + ')' : '') + (p.para_venda ? '  ·  à venda' : '');
         selProduto.appendChild(o);
     });
     if (window.TomSelect) { new TomSelect(selProduto, {maxOptions: 200}); }
 
     selProduto.addEventListener('change', function () {
         const p = porId[this.value];
-        if (p) { inpPreco.value = arred(p.preco_venda).toFixed(2); }
+        if (p) { inpPreco.value = Number(p.preco_venda) > 0 ? precoInput(p.preco_venda) : ''; }
     });
 
     selCliente.addEventListener('change', function () {
@@ -224,12 +230,12 @@ document.addEventListener('DOMContentLoaded', function () {
             celula(tr).appendChild(inQtd);
 
             const inPreco = document.createElement('input');
-            inPreco.type = 'number'; inPreco.min = '0'; inPreco.step = '0.01'; inPreco.className = 'form-control form-control-sm';
-            inPreco.value = it.preco_unitario.toFixed(2);
+            inPreco.type = 'number'; inPreco.min = '0'; inPreco.step = '0.0001'; inPreco.className = 'form-control form-control-sm';
+            inPreco.value = precoInput(it.preco_unitario);
             celula(tr).appendChild(inPreco);
 
             const tdSub = celula(tr, 'text-end fw-semibold');
-            tdSub.textContent = brl(it.quantidade * it.preco_unitario);
+            tdSub.textContent = brl(arred(it.quantidade * it.preco_unitario));
 
             const btn = document.createElement('button');
             btn.type = 'button'; btn.className = 'btn btn-sm btn-outline-danger';
@@ -241,8 +247,8 @@ document.addEventListener('DOMContentLoaded', function () {
 
             const atualizar = () => {
                 it.quantidade = Math.max(1, parseInt(inQtd.value, 10) || 1);
-                it.preco_unitario = Math.max(0, arred(inPreco.value));
-                tdSub.textContent = brl(it.quantidade * it.preco_unitario);
+                it.preco_unitario = Math.max(0, arred4(inPreco.value));
+                tdSub.textContent = brl(arred(it.quantidade * it.preco_unitario));
                 recalcular();
             };
             inQtd.addEventListener('input', atualizar);
@@ -257,7 +263,7 @@ document.addEventListener('DOMContentLoaded', function () {
         const p = porId[selProduto.value];
         if (!p) { mostrarErro('Selecione um produto antes de adicionar.'); return; }
         const qtd = parseInt(inpQtd.value, 10);
-        const preco = arred(inpPreco.value);
+        const preco = arred4(inpPreco.value);
         if (!qtd || qtd < 1) { mostrarErro('Informe uma quantidade inteira maior que zero.'); return; }
         if (preco < 0) { mostrarErro('O preço não pode ser negativo.'); return; }
         itens.push({produto_id: p.id, nome: p.nome, quantidade: qtd, preco_unitario: preco});
@@ -284,7 +290,7 @@ document.addEventListener('DOMContentLoaded', function () {
             produto_id: i.produto_id,
             nome: i.nome,
             quantidade: i.quantidade,
-            preco_unitario: i.preco_unitario.toFixed(2)
+            preco_unitario: i.preco_unitario.toFixed(4)
         })));
     });
 

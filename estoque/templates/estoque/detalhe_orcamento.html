@@ -1,4 +1,5 @@
 {% extends 'estoque/base.html' %}
+{% load orcamento_extras %}
 
 {% block content %}
 <div class="container-fluid py-2">
@@ -97,7 +98,7 @@
                             <tr>
                                 <td>{{ item.nome_exibicao }}</td>
                                 <td class="text-end">{{ item.quantidade }}</td>
-                                <td class="text-end">R$ {{ item.preco_unitario|floatformat:"2g" }}</td>
+                                <td class="text-end">R$ {{ item.preco_unitario|preco4 }}</td>
                                 <td class="text-end">R$ {{ item.subtotal|floatformat:"2g" }}</td>
                             </tr>
                             {% endfor %}

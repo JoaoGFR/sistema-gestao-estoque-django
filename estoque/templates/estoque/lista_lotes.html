@@ -81,7 +81,7 @@
 
                     <td>
                         {% if lote.nota_fiscal %}
-                            <a href="{{ lote.nota_fiscal.url }}" target="_blank" class="btn btn-sm btn-outline-primary" title="Baixar NF">
+                            <a href="{% url 'ver_nota_fiscal' lote.pk %}" target="_blank" rel="noopener" class="btn btn-sm btn-outline-primary" title="Baixar NF">
                                 <i class="bi bi-file-earmark-pdf-fill"></i> NF {{ lote.numero_nota_fiscal|default:"" }}
                             </a>
                         {% else %}

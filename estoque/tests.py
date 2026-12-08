@@ -4475,17 +4475,18 @@ class OrcamentoConversaoPDVTests(TestCase):
         self.assertEqual(self._get('abc').status_code, 404)
         self.assertEqual(self._get(999999).status_code, 404)
 
-    def test_get_produto_inativo_e_nao_vendavel_ignorados(self):
+    def test_get_produto_inativo_ignorado_e_nao_marcado_para_venda_carrega(self):
         o = self._orc()
         self.p2.ativo = False; self.p2.save()
         r = self._get(o.pk)
         pre = r.context['preload_orcamento']
         self.assertEqual([i['produto_id'] for i in pre['itens']], [self.p1.id])
         self.assertIn('produto inativo', r.content.decode())
+        # O PDV vende qualquer produto ativo: "disponivel_venda=False" NÃO impede a pré-carga.
         self.p2.ativo = True; self.p2.disponivel_venda = False; self.p2.save()
         r = self._get(o.pk)
-        self.assertEqual(len(r.context['preload_orcamento']['itens']), 1)
-        self.assertIn('não disponível para venda', r.content.decode())
+        self.assertEqual(len(r.context['preload_orcamento']['itens']), 2)
+        self.assertNotIn('não disponível para venda', r.content.decode())
 
     def test_get_produto_excluido_ignorado(self):
         o = self._orc()
@@ -5165,3 +5166,356 @@ class OrcamentoRegrasNegocioTests(TestCase):
         self.assertIn('login', r['Location'])
         o.refresh_from_db()
         self.assertLess(o.validade_ate, timezone.localdate())
+
+class OrcamentoPrecoQuebradoETodosProdutosTests(TestCase):
+    """Fase 7A: o orçamento oferece todos os produtos ativos e aceita preço unitário com 4 casas."""
+
+    def setUp(self):
+        self.emp = Empresa.objects.create(nome='Emp A')
+        self.dono = User.objects.create_user('a.dono', password='SenhaForte123!')
+        UserProfile.objects.create(user=self.dono, empresa=self.emp, e_dono=True)
+        # Caso real: produto de estoque ativo, NÃO marcado para venda e sem preço de tabela.
+        self.insumo = Produto.objects.create(empresa=self.emp, nome='Placa de Video', disponivel_venda=False)
+        self.vendavel = Produto.objects.create(empresa=self.emp, nome='Camiseta', disponivel_venda=True,
+                                               preco_venda=Decimal('12.50'))
+        self.inativo = Produto.objects.create(empresa=self.emp, nome='Antigo', ativo=False)
+        self.lote = Lote.objects.create(produto=self.insumo, numero_lote='L1', preco_compra=1,
+                                        quantidade_inicial=200, quantidade_atual=200)
+        self.emp_b = Empresa.objects.create(nome='Emp B')
+        self.prod_b = Produto.objects.create(empresa=self.emp_b, nome='Alheio B')
+        self.client.force_login(self.dono)
+
+    # -------- helpers
+    def _post(self, itens, url=None, **extra):
+        data = {'itens_json': json.dumps(itens), 'desconto': '0', 'valor_adicional': '0',
+                'cliente_id': '', 'cliente_nome_avulso': 'Joao', 'observacoes': '', 'validade_ate': ''}
+        data.update(extra)
+        return self.client.post(url or reverse('criar_orcamento'), data)
+
+    def _item(self, preco, qtd=120, produto=None):
+        return {'produto_id': (produto or self.insumo).id, 'quantidade': qtd, 'preco_unitario': preco}
+
+    def _criar_41(self):
+        r = self._post([self._item('41.3333')])
+        self.assertEqual(r.status_code, 302, getattr(r, 'context', None) and r.context.get('erro'))
+        return Orcamento.objects.latest('pk')
+
+    # -------- item 1: todos os produtos ativos
+    def test_formulario_lista_todos_os_produtos_ativos(self):
+        r = self.client.get(reverse('criar_orcamento'))
+        self.assertEqual(r.status_code, 200)
+        lista = r.context['produtos_json']
+        ids = [p['id'] for p in lista]
+        self.assertIn(self.insumo.id, ids)           # não marcado para venda: aparece
+        self.assertIn(self.vendavel.id, ids)
+        self.assertNotIn(self.inativo.id, ids)       # inativo: não
+        self.assertNotIn(self.prod_b.id, ids)        # outra empresa: não
+        self.assertEqual(ids[0], self.vendavel.id)   # marcados para venda vêm primeiro
+        por_id = {p['id']: p for p in lista}
+        self.assertTrue(por_id[self.vendavel.id]['para_venda'])
+        self.assertFalse(por_id[self.insumo.id]['para_venda'])
+        self.assertEqual(por_id[self.insumo.id]['preco_venda'], '0.00')
+
+    def test_criar_com_produto_nao_marcado_para_venda_e_preco_zero(self):
+        r = self._post([self._item('0', qtd=2)])
+        self.assertEqual(r.status_code, 302)
+        o = Orcamento.objects.latest('pk')
+        it = o.itens.get()
+        self.assertEqual(it.produto_id, self.insumo.id)
+        self.assertEqual(it.preco_unitario, Decimal('0'))
+        self.assertEqual(o.valor_total, Decimal('0.00'))
+
+    def test_produto_inativo_continua_rejeitado_no_servidor(self):
+        antes = Orcamento.objects.count()
+        r = self._post([self._item('5', produto=self.inativo)])
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(Orcamento.objects.count(), antes)
+
+    def test_produto_de_outra_empresa_continua_rejeitado(self):
+        antes = Orcamento.objects.count()
+        r = self._post([self._item('5', produto=self.prod_b)])
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(Orcamento.objects.count(), antes)
+
+    # -------- item 2: preço com 4 casas
+    def test_preco_quebrado_41_3333_vezes_120_da_4960(self):
+        o = self._criar_41()
+        it = o.itens.get()
+        self.assertEqual(it.preco_unitario, Decimal('41.3333'))
+        self.assertEqual(it.subtotal, Decimal('4960.00'))
+        self.assertEqual(o.valor_subtotal, Decimal('4960.00'))
+        self.assertEqual(o.valor_total, Decimal('4960.00'))
+
+    def test_preco_com_virgula_e_arredondamento_a_4_casas(self):
+        casos = {'41,33335': Decimal('41.3334'), '41.33334999': Decimal('41.3333'),
+                 '41,3333': Decimal('41.3333'), '2.5': Decimal('2.5000')}
+        for texto, esperado in casos.items():
+            r = self._post([self._item(texto, qtd=1)])
+            self.assertEqual(r.status_code, 302, texto)
+            self.assertEqual(Orcamento.objects.latest('pk').itens.get().preco_unitario, esperado, texto)
+
+    def test_editar_mantem_preco_quebrado_e_recalcula(self):
+        o = self._criar_41()
+        r = self._post([self._item('41.3333', qtd=60)], url=reverse('editar_orcamento', args=[o.pk]))
+        self.assertEqual(r.status_code, 302)
+        o.refresh_from_db()
+        it = o.itens.get()
+        self.assertEqual(it.preco_unitario, Decimal('41.3333'))
+        self.assertEqual(it.subtotal, Decimal('2480.00'))    # 60 x 41,3333 = 2479,998
+        self.assertEqual(o.valor_total, Decimal('2480.00'))
+
+    def test_formulario_de_edicao_recebe_preco_com_4_casas(self):
+        o = self._criar_41()
+        r = self.client.get(reverse('editar_orcamento', args=[o.pk]))
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.context['estado_json']['itens'][0]['preco_unitario'], '41.3333')
+        self.assertIn('step="0.0001"', r.content.decode())
+
+    def test_detalhe_e_impressao_mostram_4_casas_e_total(self):
+        o = self._criar_41()
+        for nome in ('detalhe_orcamento', 'imprimir_orcamento'):
+            html = self.client.get(reverse(nome, args=[o.pk])).content.decode()
+            self.assertIn('41,3333', html, nome)
+            self.assertIn('4.960,00', html, nome)
+
+    def test_preco_com_2_casas_continua_exibido_com_2(self):
+        r = self._post([self._item('2.50', qtd=4, produto=self.vendavel)])
+        o = Orcamento.objects.latest('pk')
+        html = self.client.get(reverse('detalhe_orcamento', args=[o.pk])).content.decode()
+        self.assertIn('R$ 2,50', html)
+        self.assertNotIn('2,5000', html)
+
+    def test_filtro_preco4(self):
+        from estoque.templatetags.orcamento_extras import preco4
+        self.assertEqual(preco4(Decimal('2.5000')), '2,50')
+        self.assertEqual(preco4(Decimal('41.3333')), '41,3333')
+        self.assertEqual(preco4(Decimal('41.3300')), '41,33')
+        self.assertEqual(preco4(Decimal('41.3330')), '41,333')
+        self.assertEqual(preco4(Decimal('1234.5')), '1.234,50')
+        self.assertEqual(preco4(None), '')
+
+    def test_precos_absurdos_e_demais_protecoes_continuam_rejeitando(self):
+        import time
+        antes = Orcamento.objects.count()
+        ruins = ['1e30', '1e999999999', 'NaN', 'Infinity', '-1', '9' * 60, '99999999.9999', 'abc']
+        for preco in ruins:
+            t0 = time.monotonic()
+            r = self._post([self._item(preco, qtd=1)])
+            self.assertLess(time.monotonic() - t0, 5, preco)
+            self.assertEqual(r.status_code, 200, preco)
+            self.assertEqual(Orcamento.objects.count(), antes, preco)
+        # quantidade com expoente gigante segue rejeitada sem travar
+        t0 = time.monotonic()
+        r = self._post([self._item('1', qtd='1e1000000')])
+        self.assertLess(time.monotonic() - t0, 5)
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(Orcamento.objects.count(), antes)
+
+    def test_limite_exato_de_preco_continua_aceito(self):
+        r = self._post([self._item('99999999.99', qtd=1)])
+        self.assertEqual(r.status_code, 302)
+        self.assertEqual(Orcamento.objects.latest('pk').valor_total, Decimal('99999999.99'))
+
+    def test_modelo_preserva_dado_antigo_de_2_casas(self):
+        o = Orcamento.objects.create(empresa=self.emp, usuario=self.dono)
+        ItemOrcamento.objects.create(orcamento=o, produto=self.vendavel, quantidade=4,
+                                     preco_unitario=Decimal('2.50'), subtotal=Decimal('10.00'))
+        it = ItemOrcamento.objects.get(orcamento=o)
+        self.assertEqual(it.preco_unitario, Decimal('2.5000'))
+        self.assertEqual(o.recalcular_totais(), Decimal('10.00'))
+
+    # -------- conversão no PDV
+    def _orc_41(self, **extra):
+        o = Orcamento.objects.create(empresa=self.emp, usuario=self.dono, **extra)
+        ItemOrcamento.objects.create(orcamento=o, produto=self.insumo, nome_produto='Placa de Video',
+                                     quantidade=120, preco_unitario=Decimal('41.3333'),
+                                     subtotal=Decimal('4960.00'))
+        o.recalcular_totais()
+        return o
+
+    def test_preload_carrega_produto_nao_marcado_para_venda_com_4_casas(self):
+        o = self._orc_41()
+        r = self.client.get(reverse('registrar_venda') + f'?orcamento={o.pk}')
+        self.assertEqual(r.status_code, 200)
+        pre = r.context['preload_orcamento']
+        self.assertEqual(len(pre['itens']), 1)
+        self.assertEqual(pre['itens'][0]['produto_id'], self.insumo.id)
+        self.assertEqual(pre['itens'][0]['preco_unitario'], 41.3333)
+        html = r.content.decode()
+        self.assertNotIn('não disponível para venda', html)
+        self.assertIn('preco_exibicao', html)
+
+    def test_preload_produto_inativo_continua_descartado(self):
+        o = self._orc_41()
+        self.insumo.ativo = False
+        self.insumo.save()
+        r = self.client.get(reverse('registrar_venda') + f'?orcamento={o.pk}')
+        self.assertIsNone(r.context['preload_orcamento'])
+        self.assertIn('produto inativo', r.content.decode())
+
+    def test_preload_nao_avisa_divergencia_quando_tabela_igual_a_2_casas(self):
+        self.insumo.preco_venda = Decimal('41.33')
+        self.insumo.save()
+        o = self._orc_41()
+        html = self.client.get(reverse('registrar_venda') + f'?orcamento={o.pk}').content.decode()
+        self.assertNotIn('o preço de tabela mudou', html)
+
+    def test_conversao_gera_venda_de_4960_e_baixa_estoque_uma_vez(self):
+        from estoque.models import Venda, ItemVenda
+        o = self._orc_41()
+        r = self.client.post(reverse('registrar_venda'), {
+            'itens_json': json.dumps([{'produto_id': self.insumo.id, 'quantidade': 120,
+                                       'preco_unitario': 41.3333, 'lote_id': None}]),
+            'forma_pagamento': 'DINHEIRO', 'desconto': '0', 'valor_adicional': '0',
+            'cliente_id': '', 'observacoes': 'Origem', 'orcamento_id': str(o.pk)})
+        self.assertEqual(r.status_code, 302, getattr(r, 'context', None) and r.context.get('error_message'))
+        venda = Venda.objects.latest('pk')
+        self.assertEqual(venda.valor_total, Decimal('4960.00'))
+        self.assertEqual(ItemVenda.objects.get(venda=venda).subtotal, Decimal('4960.00'))
+        o.refresh_from_db()
+        self.assertEqual(o.status, 'CONVERTIDO')
+        self.assertEqual(o.venda_id, venda.pk)
+        self.lote.refresh_from_db()
+        self.assertEqual(self.lote.quantidade_atual, 80)
+
+
+class VendaArredondamentoPrecoQuebradoTests(TestCase):
+    """Fase 10: PDV usa Decimal/ROUND_HALF_UP (igual ao orçamento) e guarda o preço unitário com 4 casas."""
+
+    def setUp(self):
+        self.emp = Empresa.objects.create(nome='Emp PDV10', status_assinatura='ATIVA',
+                                          assinatura_fim=timezone.now() + timedelta(days=30))
+        self.user = User.objects.create_user('pdv10', password='SenhaForte123!')
+        UserProfile.objects.create(user=self.user, empresa=self.emp, e_dono=True)
+        self.prod = Produto.objects.create(empresa=self.emp, nome='Caixa', disponivel_venda=True,
+                                           preco_venda=Decimal('1.00'))
+        self.lote = Lote.objects.create(produto=self.prod, numero_lote='L1', preco_compra=Decimal('0.01'),
+                                        quantidade_inicial=2000000, quantidade_atual=2000000, status='ATIVO')
+        self.cliente = Cliente.objects.create(empresa=self.emp, nome='Cli', cpf_cnpj='1', telefone='1',
+                                              limite_credito=Decimal('100000.00'))
+        self.client.force_login(self.user)
+
+    def _vender(self, itens, **extra):
+        data = {'itens_json': json.dumps(itens), 'forma_pagamento': 'PIX', 'cliente_id': '',
+                'desconto': '0', 'valor_adicional': '0'}
+        data.update(extra)
+        return self.client.post(reverse('registrar_venda'), data=data, HTTP_HOST='localhost')
+
+    def _item(self, preco, qtd=1, **kw):
+        d = {'produto_id': self.prod.id, 'quantidade': qtd, 'preco_unitario': preco}
+        d.update(kw)
+        return d
+
+    def _saldo(self):
+        self.lote.refresh_from_db()
+        return self.lote.quantidade_atual
+
+    def test_casos_de_meio_centavo_iguais_ao_orcamento(self):
+        from .models import Orcamento
+        casos = [('1.0050', 1, '1.01'), ('1.0050', 3, '3.02'), ('0.0125', 10, '0.13'), ('2.6750', 1, '2.68')]
+        for preco, qtd, esperado in casos:
+            r = self.client.post(reverse('criar_orcamento'), {
+                'itens_json': json.dumps([self._item(preco, qtd)]), 'desconto': '0', 'valor_adicional': '0',
+                'cliente_id': '', 'cliente_nome_avulso': 'J', 'observacoes': '', 'validade_ate': ''})
+            self.assertEqual(r.status_code, 302, (preco, qtd))
+            total_orc = Orcamento.objects.latest('pk').valor_total
+            r = self._vender([self._item(preco, qtd)])
+            self.assertEqual(r.status_code, 302, (preco, qtd))
+            venda = Venda.objects.latest('pk')
+            self.assertEqual(venda.valor_total, Decimal(esperado), (preco, qtd))
+            self.assertEqual(venda.valor_total, total_orc, (preco, qtd))
+            self.assertEqual(venda.itens.get().subtotal, Decimal(esperado))
+
+    def test_preco_quebrado_41_3333_x120(self):
+        r = self._vender([self._item('41.3333', 120)])
+        self.assertEqual(r.status_code, 302)
+        venda = Venda.objects.latest('pk')
+        it = venda.itens.get()
+        self.assertEqual(venda.valor_total, Decimal('4960.00'))
+        self.assertEqual(venda.valor_subtotal, Decimal('4960.00'))
+        self.assertEqual(it.subtotal, Decimal('4960.00'))
+        it.refresh_from_db()
+        self.assertEqual(it.preco_unitario, Decimal('41.3333'))
+        self.assertEqual(SaidaEstoque.objects.get(codigo_grupo=venda.codigo_venda).valor_venda, Decimal('41.3333'))
+        self.assertEqual(self._saldo(), 2000000 - 120)
+
+    def test_preco_minusculo_vezes_um_milhao(self):
+        r = self._vender([self._item('0.0001', 1000000)])
+        self.assertEqual(r.status_code, 302)
+        it = Venda.objects.latest('pk').itens.get()
+        self.assertEqual(it.preco_unitario, Decimal('0.0001'))
+        self.assertEqual(it.subtotal, Decimal('100.00'))
+
+    def test_dois_lotes_somam_exatamente_o_subtotal_do_item(self):
+        Lote.objects.filter(pk=self.lote.pk).update(quantidade_atual=1, quantidade_inicial=1)
+        Lote.objects.create(produto=self.prod, numero_lote='L2', preco_compra=Decimal('0.01'),
+                            quantidade_inicial=10, quantidade_atual=10, status='ATIVO')
+        # 3 x 1,0050 = 3,015 -> 3,02 no item; partes: 1 x 1,0050 = 1,01 (half up) + resto 2,01
+        r = self._vender([self._item('1.0050', 3)])
+        self.assertEqual(r.status_code, 302)
+        venda = Venda.objects.latest('pk')
+        itens = list(venda.itens.order_by('pk'))
+        self.assertEqual(len(itens), 2)
+        self.assertEqual(sum(i.subtotal for i in itens), Decimal('3.02'))
+        self.assertEqual(venda.valor_total, Decimal('3.02'))
+        self.assertEqual(itens[-1].subtotal, Decimal('3.02') - itens[0].subtotal)
+        for i in itens:
+            self.assertEqual(i.preco_unitario, Decimal('1.0050'))
+
+    def test_desconto_e_acrescimo_com_centavos(self):
+        r = self._vender([self._item('10.00', 3)], desconto='5,55', valor_adicional='2.25')
+        self.assertEqual(r.status_code, 302)
+        v = Venda.objects.latest('pk')
+        self.assertEqual(v.valor_subtotal, Decimal('30.00'))
+        self.assertEqual(v.desconto, Decimal('5.55'))
+        self.assertEqual(v.valor_adicional, Decimal('2.25'))
+        self.assertEqual(v.valor_total, Decimal('26.70'))
+
+    def test_desconto_maior_que_subtotal_zera_total(self):
+        r = self._vender([self._item('10.00', 1)], desconto='50')
+        self.assertEqual(r.status_code, 302)
+        self.assertEqual(Venda.objects.latest('pk').valor_total, Decimal('0.00'))
+
+    def test_precos_invalidos_nao_criam_venda_nem_mexem_no_estoque(self):
+        for ruim in ['NaN', 'Infinity', '-Infinity', '-1', '-0.01', 'abc', '', None, '1e999999', 'sNaN']:
+            r = self._vender([self._item(ruim, 1)])
+            self.assertEqual(r.status_code, 200, repr(ruim))
+            self.assertEqual(Venda.objects.count(), 0, repr(ruim))
+            self.assertEqual(self._saldo(), 2000000, repr(ruim))
+            self.assertEqual(SaidaEstoque.objects.count(), 0, repr(ruim))
+
+    def test_venda_simples_2_casas_e_crediario_inalterados(self):
+        r = self._vender([self._item('33.33', 3)], forma_pagamento='CREDIARIO', cliente_id=self.cliente.id,
+                         num_parcelas='3', intervalo_dias='30')
+        self.assertEqual(r.status_code, 302)
+        v = Venda.objects.latest('pk')
+        self.assertEqual(v.valor_total, Decimal('99.99'))
+        parcelas = list(ContaReceber.objects.filter(venda=v).order_by('numero_parcela'))
+        self.assertEqual(len(parcelas), 3)
+        self.assertEqual(sum(Decimal(str(p.valor_parcela)) for p in parcelas), Decimal('99.99'))
+        self.assertEqual(v.itens.get().preco_unitario, Decimal('33.3300'))
+        self.assertEqual(self._saldo(), 2000000 - 3)
+
+    def test_crediario_acima_do_limite_continua_bloqueado(self):
+        self.cliente.limite_credito = Decimal('10.00')
+        self.cliente.save()
+        r = self._vender([self._item('20.00', 1)], forma_pagamento='CREDIARIO', cliente_id=self.cliente.id)
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(Venda.objects.count(), 0)
+
+    def test_template_pdv_escapa_texto_do_carrinho(self):
+        import os
+        p = os.path.join(os.path.dirname(__file__), 'templates', 'estoque', 'form_venda.html')
+        with open(p, encoding='utf-8') as f:
+            html = f.read()
+        self.assertIn('function escHtml', html)
+        for campo in ('produto_nome', 'lote_texto'):
+            self.assertIn('${escHtml(it.%s)}' % campo, html)
+            self.assertNotIn('${it.%s}' % campo, html)
+        self.assertNotIn('produto_nome: escHtml(', html)   # evita escape duplo no preload
+        self.assertIn('calcSubtotal', html)
+
+    def test_migration_0024_amplia_para_4_casas(self):
+        for modelo, campo in ((ItemVenda, 'preco_unitario'), (SaidaEstoque, 'valor_venda')):
+            f = modelo._meta.get_field(campo)
+            self.assertEqual((f.max_digits, f.decimal_places), (14, 4))

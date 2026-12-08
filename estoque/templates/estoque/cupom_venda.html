@@ -1,3 +1,4 @@
+{% load orcamento_extras %}
 <!DOCTYPE html>
 <html lang="pt-br">
 <head>
@@ -268,7 +269,7 @@
                     <td colspan="2">
                         <span class="item-descricao">{{ item.nome_exibicao|upper }}</span>
                         <div class="item-detalhe">
-                            <span>{{ item.quantidade }} {{ item.produto.unidade|default:"UN" }} x R$ {{ item.preco_unitario|floatformat:2 }}</span>
+                            <span>{{ item.quantidade }} {{ item.produto.unidade|default:"UN" }} x R$ {{ item.preco_unitario|preco4 }}</span>
                             <span class="fw-bold">R$ {{ item.subtotal|floatformat:2 }}</span>
                         </div>
                     </td>

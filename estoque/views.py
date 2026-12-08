@@ -13,7 +13,7 @@ from django.db.models import Sum, F, Q, Case, When, IntegerField
 from django.db.models.functions import Coalesce
 from django.utils import timezone
 from datetime import timedelta
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from django.db import transaction
 from django.http import JsonResponse, HttpResponse
 from django.utils.text import slugify
@@ -3505,19 +3505,21 @@ def registrar_venda(request):
         primeiro_vencimento_str = request.POST.get('primeiro_vencimento')
         intervalo_dias = int(request.POST.get('intervalo_dias', 30) or 30)
 
-        try:
-            desconto = float(desconto_str) if desconto_str else 0.0
-            if desconto < 0:
-                desconto = 0.0
-        except ValueError:
-            desconto = 0.0
+        # Valores monetários em Decimal (mesma regra do orçamento: ROUND_HALF_UP, 2 casas)
+        def _dec_pdv_extra(txt):
+            try:
+                v = Decimal(txt) if txt else Decimal('0')
+            except (InvalidOperation, ValueError):
+                return Decimal('0.00')
+            if not v.is_finite() or v < 0:
+                return Decimal('0.00')
+            try:
+                return v.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+            except InvalidOperation:
+                return Decimal('0.00')
 
-        try:
-            valor_adicional = float(valor_adicional_str) if valor_adicional_str else 0.0
-            if valor_adicional < 0:
-                valor_adicional = 0.0
-        except ValueError:
-            valor_adicional = 0.0
+        desconto = _dec_pdv_extra(desconto_str)
+        valor_adicional = _dec_pdv_extra(valor_adicional_str)
 
         if valor_adicional > 0 and not descricao_adicional:
             descricao_adicional = "Frete / Acréscimo"
@@ -3544,13 +3546,18 @@ def registrar_venda(request):
                 with transaction.atomic():
                     codigo_venda = f"VD-{timezone.now().strftime('%y%m%d')}-{uuid.uuid4().hex[:6].upper()}"
                     
-                    subtotal_geral = 0.0
+                    subtotal_geral = Decimal('0.00')
                     itens_para_criar = []
 
                     for idx, item in enumerate(itens, 1):
                         prod_id = item.get('produto_id')
                         qtd = int(item.get('quantidade', 0))
-                        preco_unit = float(item.get('preco_unitario', 0.0))
+                        try:
+                            preco_unit = Decimal(str(item.get('preco_unitario', 0)).strip().replace(',', '.'))
+                            if not preco_unit.is_finite():
+                                raise InvalidOperation
+                        except (InvalidOperation, ValueError):
+                            raise ValueError(f"Preço unitário inválido para o produto #{idx}.")
                         lote_id = item.get('lote_id')
 
                         if qtd <= 0:
@@ -3558,7 +3565,10 @@ def registrar_venda(request):
                         if preco_unit < 0:
                             raise ValueError(f"Preço unitário inválido para o produto #{idx}.")
 
-                        subtotal_item = round(qtd * preco_unit, 2)
+                        if preco_unit > Decimal('9999999999'):
+                            raise ValueError(f"Preço unitário inválido para o produto #{idx}.")
+                        preco_unit = preco_unit.quantize(Decimal('0.0001'), rounding=ROUND_HALF_UP)
+                        subtotal_item = (preco_unit * qtd).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
                         subtotal_geral += subtotal_item
 
                         produto = Produto.objects.select_for_update().get(id=prod_id, empresa=empresa)
@@ -3605,6 +3615,7 @@ def registrar_venda(request):
                             )
 
                             restante = qtd
+                            subtotal_distribuido = Decimal('0.00')
                             for l in lotes_ativos:
                                 if restante <= 0:
                                     break
@@ -3627,14 +3638,19 @@ def registrar_venda(request):
                                     'lote': l,
                                     'quantidade': qtd_abater,
                                     'preco_unitario': preco_unit,
-                                    'subtotal': round(qtd_abater * preco_unit, 2),
+                                    'subtotal': (
+                                        # a última parte recebe o resto: soma exata do subtotal do item
+                                        subtotal_item - subtotal_distribuido if restante <= 0
+                                        else (preco_unit * qtd_abater).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+                                    ),
                                     'saida_estoque': saida
                                 })
+                                subtotal_distribuido += itens_para_criar[-1]['subtotal']
 
                             if restante > 0:
                                 raise ValueError(f"Inconsistência de saldo para o produto '{produto.nome}'. Restaram {restante} unidades sem lote.")
 
-                    valor_total = max(0.0, round(subtotal_geral - desconto + valor_adicional, 2))
+                    valor_total = max(Decimal('0.00'), (subtotal_geral - desconto + valor_adicional).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP))
 
                     # Processamento de Pagamento Múltiplo / Combinado
                     pagamentos_multiplos_para_criar = []
@@ -3717,7 +3733,7 @@ def registrar_venda(request):
                             raise ValueError("Para realizar vendas no Crediário / A Prazo, é obrigatório selecionar um cliente cadastrado.")
                         if cliente and not cliente.ativo:
                             raise ValueError(f"O cliente '{cliente.nome}' está inativo no sistema.")
-                        if cliente.limite_credito > 0 and (float(cliente.saldo_devedor) + valor_total) > float(cliente.limite_credito):
+                        if cliente.limite_credito > 0 and (float(cliente.saldo_devedor) + float(valor_total)) > float(cliente.limite_credito):
                             disponivel = max(0.0, float(cliente.limite_credito) - float(cliente.saldo_devedor))
                             raise ValueError(f"O valor total (R$ {valor_total:.2f}) ultrapassa o limite disponível do cliente '{cliente.nome}' (R$ {disponivel:.2f}).")
 
@@ -5284,16 +5300,22 @@ def iniciar_checkout_teste_superadmin(request):
 # =============================================================================
 from django.views.decorators.http import require_POST
 from .models import Orcamento, ItemOrcamento
+from decimal import ROUND_HALF_UP
 
 _LIMITE_VALOR_ORCAMENTO = Decimal('99999999.99')   # max_digits=10, decimal_places=2
 _LIMITE_QTD_ORCAMENTO = 1000000
+_CASAS_PRECO_ORCAMENTO = 4   # preço unitário aceita até 4 casas (ex.: 41,3333); demais valores, 2
 
 
-def _decimal_orcamento(valor, nome_campo):
-    """Converte texto/número para Decimal finito. Nunca usa float. Aceita vírgula."""
+def _decimal_orcamento(valor, nome_campo, casas=2):
+    """
+    Converte texto/número para Decimal finito. Nunca usa float. Aceita vírgula.
+    `casas` define o arredondamento (ROUND_HALF_UP): 2 para valores totais, 4 para o preço unitário.
+    """
+    passo = Decimal(1).scaleb(-casas)
     texto = str(valor if valor is not None else '').strip().replace(',', '.')
     if not texto:
-        return Decimal('0.00')
+        return Decimal(0).quantize(passo)
     # [SEGURANÇA] Texto longo demais nunca é um valor monetário legítimo.
     if len(texto) > 40:
         raise ValueError(f"Valor inválido em '{nome_campo}'.")
@@ -5309,7 +5331,7 @@ def _decimal_orcamento(valor, nome_campo):
     if numero.copy_abs() > _LIMITE_VALOR_ORCAMENTO:
         raise ValueError(f"Valor muito alto em '{nome_campo}'.")
     try:
-        return numero.quantize(Decimal('0.01'))
+        return numero.quantize(passo, rounding=ROUND_HALF_UP)
     except InvalidOperation:
         raise ValueError(f"Valor inválido em '{nome_campo}'.")
 
@@ -5400,10 +5422,10 @@ def _validar_dados_orcamento(request, empresa, validade_atual=None, edicao=False
         if qtd_dec != qtd_dec.to_integral_value():
             raise ValueError(f"A quantidade do item #{idx} deve ser um número inteiro maior que zero.")
         qtd = int(qtd_dec)
-        preco = _decimal_orcamento(item.get('preco_unitario'), f"preço do item #{idx}")
+        preco = _decimal_orcamento(item.get('preco_unitario'), f"preço do item #{idx}", casas=_CASAS_PRECO_ORCAMENTO)
         if preco < 0:
             raise ValueError(f"O preço do item #{idx} não pode ser negativo.")
-        sub = (preco * qtd).quantize(Decimal('0.01'))
+        sub = (preco * qtd).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
         if preco > _LIMITE_VALOR_ORCAMENTO or sub > _LIMITE_VALOR_ORCAMENTO:
             raise ValueError(f"Valor muito alto no item #{idx}.")
         subtotal += sub
@@ -5467,14 +5489,17 @@ def _validar_dados_orcamento(request, empresa, validade_atual=None, edicao=False
 
 
 def _contexto_form_orcamento(request, empresa, orcamento, estado):
-    """Monta o contexto do formulário (produtos vendáveis, clientes e estado inicial)."""
-    produtos = Produto.objects.filter(empresa=empresa, ativo=True, disponivel_venda=True).order_by('nome')
+    """Monta o contexto do formulário (produtos ativos, clientes e estado inicial)."""
+    # Mesmo critério do PDV: TODO produto ativo da empresa pode ser orçado. Os marcados
+    # "para venda" aparecem primeiro; os demais (preço de tabela 0) têm o preço digitado.
+    produtos = Produto.objects.filter(empresa=empresa, ativo=True).order_by('-disponivel_venda', 'nome')
     produtos_json = [{
         'id': p.id,
         'nome': p.nome,
         'sku': p.sku or '',
         'unidade': p.unidade,
         'preco_venda': str(p.preco_venda or Decimal('0.00')),
+        'para_venda': bool(p.disponivel_venda),
     } for p in produtos]
 
     filtro_clientes = Q(ativo=True)
@@ -5482,7 +5507,6 @@ def _contexto_form_orcamento(request, empresa, orcamento, estado):
         filtro_clientes |= Q(pk=orcamento.cliente_id)
     clientes = Cliente.objects.filter(empresa=empresa).filter(filtro_clientes).order_by('nome')
 
-    # Itens de produtos que não estão mais na lista vendável também precisam aparecer.
     return {
         'orcamento': orcamento,
         'produtos_json': produtos_json,
@@ -5804,7 +5828,10 @@ def _preparar_preload_orcamento(request, empresa, orcamento_raw, estrito=True):
     - Preço do orçamento é mantido; divergências de preço/saldo geram apenas avisos.
     """
     def moeda(valor):
-        return f"R$ {Decimal(str(valor)):.2f}".replace('.', ',')
+        # 2 a 4 casas, sem zeros desnecessários (ex.: R$ 41,3333 e R$ 2,50).
+        q = Decimal(str(valor)).quantize(Decimal('0.0001'), rounding=ROUND_HALF_UP)
+        inteiro, frac = f"{q:f}".split('.')
+        return f"R$ {inteiro},{frac.rstrip('0').ljust(2, '0')}"
 
     try:
         orcamento_pk = int(str(orcamento_raw).strip())
@@ -5861,13 +5888,12 @@ def _preparar_preload_orcamento(request, empresa, orcamento_raw, estrito=True):
         if not produto.ativo:
             ignorados.append(f"{nome} (produto inativo)")
             continue
-        if not produto.disponivel_venda:
-            ignorados.append(f"{nome} (não disponível para venda)")
-            continue
+        # O PDV vende qualquer produto ativo da empresa: "disponivel_venda" NÃO bloqueia a conversão.
 
         preco_orc = Decimal(str(item.preco_unitario))
         preco_atual = Decimal(str(produto.preco_venda or 0))
-        if preco_atual > 0 and preco_atual != preco_orc:
+        # Compara a 2 casas (a tabela de preços tem 2): 41,3333 vs 41,33 não é divergência.
+        if preco_atual > 0 and preco_atual != preco_orc.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP):
             divergencias_preco.append(f"{produto.nome}: orçamento {moeda(preco_orc)}, tabela atual {moeda(preco_atual)}")
 
         if produto.saldo_total < item.quantidade:

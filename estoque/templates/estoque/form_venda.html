@@ -141,7 +141,7 @@
                         <label class="form-label fw-semibold">Preço Unitário de Venda (R$) <span class="text-danger">*</span></label>
                         <div class="input-group">
                             <span class="input-group-text bg-light">R$</span>
-                            <input type="number" id="inputPreco" class="form-control" step="0.01" min="0" placeholder="0,00">
+                            <input type="number" id="inputPreco" class="form-control" step="0.0001" min="0" placeholder="0,00">
                         </div>
                         <div id="infoPrecoTabela" class="form-text text-success d-none mt-1">
                             <i class="bi bi-tag-fill me-1"></i> Preço carregado automaticamente da Tabela de Preços.
@@ -761,7 +761,8 @@ document.addEventListener('DOMContentLoaded', function () {
             lote_texto: loteTexto,
             quantidade: qtd,
             preco_unitario: precoUnit,
-            subtotal: parseFloat((qtd * precoUnit).toFixed(2))
+            preco_exibicao: textoPreco4(precoUnit),
+            subtotal: calcSubtotal(qtd, precoUnit)
         };
 
         carrinho.push(item);
@@ -771,6 +772,27 @@ document.addEventListener('DOMContentLoaded', function () {
         inputQtd.value = 1;
         inputPreco.value = '';
     });
+
+    // Escapa texto antes de interpolar em innerHTML (evita XSS via nome de produto/lote)
+    function escHtml(s) {
+        return String(s === null || s === undefined ? '' : s)
+            .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    }
+
+    // Subtotal do item = qtd x preço (até 4 casas), arredondado a 2 casas com ROUND_HALF_UP,
+    // igual ao servidor (aritmética inteira; evita 1,005 -> 1,00 do toFixed em ponto flutuante).
+    function calcSubtotal(qtd, preco) {
+        const p4 = Math.round(preco * 10000);
+        const centavos = Math.floor((qtd * p4 + 50) / 100);
+        return centavos / 100;
+    }
+
+    // Texto do preço com 3-4 casas quando houver (ex.: 41,3333); null => exibe 2 casas
+    function textoPreco4(v) {
+        const s = (Math.round(v * 10000) / 10000).toFixed(4).replace(/0{1,2}$/, '');
+        return s.split('.')[1].length > 2 ? s.replace('.', ',') : null;
+    }
 
     // 4. Exclusão de Item
     window.removerItem = function (idx) {
@@ -793,10 +815,10 @@ document.addEventListener('DOMContentLoaded', function () {
             carrinho.forEach((it, idx) => {
                 const tr = document.createElement('tr');
                 tr.innerHTML = `
-                    <td class="ps-3 fw-semibold text-dark">${it.produto_nome}</td>
-                    <td><span class="badge bg-light text-dark border">${it.lote_texto}</span></td>
-                    <td class="text-center fw-bold">${it.quantidade}</td>
-                    <td class="text-end">R$ ${it.preco_unitario.toFixed(2).replace('.', ',')}</td>
+                    <td class="ps-3 fw-semibold text-dark">${escHtml(it.produto_nome)}</td>
+                    <td><span class="badge bg-light text-dark border">${escHtml(it.lote_texto)}</span></td>
+                    <td class="text-center fw-bold">${escHtml(it.quantidade)}</td>
+                    <td class="text-end">R$ ${escHtml(it.preco_exibicao || it.preco_unitario.toFixed(2).replace('.', ','))}</td>
                     <td class="text-end fw-bold text-success">R$ ${it.subtotal.toFixed(2).replace('.', ',')}</td>
                     <td class="text-center pe-3">
                         <button type="button" class="btn btn-sm text-danger p-0" onclick="removerItem(${idx})">
@@ -2077,22 +2099,21 @@ document.addEventListener('DOMContentLoaded', function () {
         try { dados = JSON.parse(elDados.textContent); } catch (e) { return; }
         if (!dados || !Array.isArray(dados.itens) || dados.itens.length === 0) return;
 
-        const escHtml = (s) => String(s)
-            .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-            .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-
+        // O orçamento guarda o preço com até 4 casas (ex.: 41,3333). O preço vai SEM arredondar para o
+        // servidor (subtotal = qtd x preço arredondado a 2 casas, como no PDV); só a exibição mostra as casas extras.
         dados.itens.forEach(function (it) {
             const qtd = parseInt(it.quantidade, 10);
             const preco = parseFloat(it.preco_unitario);
             if (!it.produto_id || !qtd || qtd <= 0 || isNaN(preco) || preco < 0) return;
             carrinho.push({
                 produto_id: parseInt(it.produto_id, 10),
-                produto_nome: escHtml(it.produto_nome || 'Produto'),
+                produto_nome: String(it.produto_nome || 'Produto'),  // texto cru: escapado só na renderização
                 lote_id: null,
                 lote_texto: 'Automático',
                 quantidade: qtd,
                 preco_unitario: preco,
-                subtotal: parseFloat((qtd * preco).toFixed(2))
+                preco_exibicao: textoPreco4(preco),
+                subtotal: calcSubtotal(qtd, preco)
             });
         });
 
