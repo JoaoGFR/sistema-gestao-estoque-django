@@ -588,12 +588,29 @@ class ClienteForm(forms.ModelForm):
 
 
 class ReceberPagamentoForm(forms.Form):
+    # Obrigatório, a menos que haja desconto de negociação (ver clean()).
     valor_recebido = forms.DecimalField(
         label="Valor a Receber (R$)",
         max_digits=10,
         decimal_places=2,
-        min_value=0.01,
-        widget=forms.NumberInput(attrs={'class': 'form-control form-control-lg fw-bold text-success', 'step': '0.01'})
+        min_value=0,
+        required=False,
+        widget=forms.NumberInput(attrs={'class': 'form-control form-control-lg fw-bold text-success', 'step': '0.01', 'min': '0'})
+    )
+    # Desconto concedido na negociação (só dono/superusuário; a view confere a permissão).
+    desconto_negociacao = forms.DecimalField(
+        label="Desconto na negociação (R$)",
+        max_digits=10,
+        decimal_places=2,
+        min_value=0,
+        required=False,
+        widget=forms.NumberInput(attrs={'class': 'form-control', 'step': '0.01', 'min': '0', 'placeholder': '0,00'})
+    )
+    motivo_desconto = forms.CharField(
+        label="Motivo do desconto",
+        required=False,
+        max_length=200,
+        widget=forms.TextInput(attrs={'class': 'form-control', 'placeholder': 'Ex: Quitação antecipada negociada com o cliente'})
     )
     forma_pagamento = forms.ChoiceField(
         label="Forma de Pagamento",
@@ -610,6 +627,17 @@ class ReceberPagamentoForm(forms.Form):
         required=False,
         widget=forms.TextInput(attrs={'class': 'form-control', 'placeholder': 'Ex: Pago via PIX pelo WhatsApp, recibo nº...'})
     )
+
+    def clean(self):
+        dados = super().clean()
+        recebido = dados.get('valor_recebido') or 0
+        desconto = dados.get('desconto_negociacao') or 0
+        if not self.errors:
+            if recebido <= 0 and desconto <= 0:
+                raise forms.ValidationError("Informe o valor recebido ou o desconto concedido.")
+            if desconto > 0 and not (dados.get('motivo_desconto') or '').strip():
+                self.add_error('motivo_desconto', "Informe o motivo do desconto concedido.")
+        return dados
 
 
 class ConfiguracaoModulosForm(forms.ModelForm):

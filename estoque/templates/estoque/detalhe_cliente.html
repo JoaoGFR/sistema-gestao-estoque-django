@@ -333,6 +333,19 @@
                         {{ form_receber.valor_recebido }}
                     </div>
 
+                    {% if request.user.is_superuser or request.user.userprofile.e_dono %}
+                    <div class="border border-warning-subtle bg-warning-subtle rounded-3 p-3 mb-3">
+                        <div class="fw-semibold small mb-2"><i class="bi bi-tag-fill text-warning me-1"></i>Desconto na negociação (opcional)</div>
+                        <div class="mb-2">
+                            {{ form_receber.desconto_negociacao }}
+                        </div>
+                        <div>
+                            {{ form_receber.motivo_desconto }}
+                        </div>
+                        <div class="small text-muted mt-2" id="modalResumoDescontoCli">O desconto abate a dívida sem entrar como dinheiro recebido.</div>
+                    </div>
+                    {% endif %}
+
                     <div class="mb-3">
                         <label class="form-label fw-semibold">Forma de Recebimento</label>
                         {{ form_receber.forma_pagamento }}
@@ -367,6 +380,28 @@ document.addEventListener('DOMContentLoaded', function () {
     const saldoDevedor = document.getElementById('modalSaldoDevedor');
     const inputValor = formReceber.querySelector('input[name="valor_recebido"]');
 
+    // Desconto de negociação (campos só existem para proprietário/administrador)
+    const inputDesc = formReceber.querySelector('input[name="desconto_negociacao"]');
+    const inputMotivo = formReceber.querySelector('input[name="motivo_desconto"]');
+    const resumoDesc = document.getElementById('modalResumoDescontoCli');
+    let saldoAtual = 0;
+
+    function atualizarDesconto() {
+        if (!inputDesc) return;
+        let d = parseFloat(inputDesc.value || 0);
+        if (!isFinite(d) || d < 0) d = 0;
+        if (d > saldoAtual) { d = saldoAtual; inputDesc.value = d.toFixed(2); }
+        const liquido = Math.max(0, saldoAtual - d);
+        if (inputValor) inputValor.value = liquido.toFixed(2);
+        if (inputMotivo) inputMotivo.required = d > 0;
+        if (resumoDesc) {
+            resumoDesc.textContent = d > 0
+                ? `Saldo R$ ${saldoAtual.toFixed(2)} − desconto R$ ${d.toFixed(2)} = a receber R$ ${liquido.toFixed(2)}`
+                : 'O desconto abate a dívida sem entrar como dinheiro recebido.';
+        }
+    }
+    if (inputDesc) { inputDesc.addEventListener('input', atualizarDesconto); }
+
     document.querySelectorAll('.btn-receber').forEach(btn => {
         btn.addEventListener('click', function () {
             const action = this.dataset.action;
@@ -377,6 +412,10 @@ document.addEventListener('DOMContentLoaded', function () {
             formReceber.action = action;
             descParcela.textContent = `${venda} (Parc. ${parcela})`;
             saldoDevedor.textContent = `R$ ${saldo}`;
+            saldoAtual = parseFloat(saldo.replace(',', '.')) || 0;
+            if (inputDesc) { inputDesc.value = ''; }
+            if (inputMotivo) { inputMotivo.value = ''; inputMotivo.required = false; }
+            if (resumoDesc) { resumoDesc.textContent = 'O desconto abate a dívida sem entrar como dinheiro recebido.'; }
             if (inputValor) {
                 inputValor.value = saldo.replace(',', '.');
             }

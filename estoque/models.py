@@ -571,6 +571,13 @@ class Venda(models.Model):
         return Decimal('0.00')
 
     @property
+    def total_desconto_negociacao(self):
+        """Soma dos descontos concedidos na quitação (já incluídos em total_pago; não é dinheiro recebido)."""
+        if self.status == 'CANCELADA':
+            return Decimal('0.00')
+        return sum((Decimal(str(p.valor)) for p in self.pagamentos.filter(tipo='DESCONTO')), Decimal('0.00'))
+
+    @property
     def saldo_restante(self):
         if self.status == 'CANCELADA':
             return Decimal('0.00')
@@ -594,7 +601,7 @@ class Venda(models.Model):
     @property
     def resumo_meios_pagamento(self):
         if self.forma_pagamento == 'MULTIPLO':
-            pgtos = self.pagamentos.all()
+            pgtos = self.pagamentos.exclude(tipo='DESCONTO')
             if pgtos.exists():
                 resumo_list = []
                 for p in pgtos:
@@ -641,6 +648,10 @@ class ContaReceber(models.Model):
     total_parcelas = models.IntegerField(default=1, verbose_name="Total de Parcelas")
     valor_parcela = models.DecimalField(max_digits=10, decimal_places=2, verbose_name="Valor da Parcela (R$)")
     valor_pago = models.DecimalField(max_digits=10, decimal_places=2, default=0.00, verbose_name="Valor Pago (R$)")
+    # Desconto concedido numa negociação de quitação. O valor_parcela já vem reduzido por ele
+    # (assim todo saldo = valor_parcela - valor_pago continua correto); aqui fica só o registro
+    # do quanto foi abatido, para auditoria. NÃO é dinheiro recebido.
+    desconto_concedido = models.DecimalField(max_digits=10, decimal_places=2, default=0.00, verbose_name="Desconto Concedido na Negociação (R$)")
     data_vencimento = models.DateField(verbose_name="Data de Vencimento")
     data_pagamento = models.DateTimeField(null=True, blank=True, verbose_name="Data de Pagamento")
     status = models.CharField(max_length=20, choices=STATUS_CONTA, default='PENDENTE', verbose_name="Status")
@@ -704,6 +715,7 @@ class PagamentoVenda(models.Model):
         ('ENTRADA', 'Pagamento Imediato / Entrada'),
         ('ADIANTAMENTO', 'Adiantamento de Pagamento'),
         ('PARCELA', 'Baixa de Parcela'),
+        ('DESCONTO', 'Desconto na Negociação'),
     ]
     FORMAS_PAGAMENTO = [
         ('DINHEIRO', 'Dinheiro'),
@@ -713,6 +725,7 @@ class PagamentoVenda(models.Model):
         ('CHEQUE', 'Cheque'),
         ('CREDIARIO', 'Crediário / A Prazo'),
         ('OUTRO', 'Outro'),
+        ('DESCONTO', 'Desconto na Negociação'),
     ]
 
     empresa = models.ForeignKey(Empresa, on_delete=models.CASCADE, related_name='pagamentos_venda')

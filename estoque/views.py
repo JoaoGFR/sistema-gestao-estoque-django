@@ -4127,6 +4127,49 @@ def imprimir_cupom_venda(request, pk):
     })
 
 
+# Desconto de negociação no crediário (abatimento acordado ao quitar; NÃO é dinheiro recebido).
+LIMITE_MOTIVO_DESCONTO = 200
+
+
+def _pode_dar_desconto_crediario(user):
+    """Só o dono da empresa ou o superusuário concede desconto de negociação."""
+    if user.is_superuser:
+        return True
+    perfil = getattr(user, 'userprofile', None)
+    return bool(perfil and perfil.e_dono)
+
+
+def _ler_desconto_negociacao(user, bruto, motivo_bruto, saldo_maximo):
+    """
+    Valida o desconto de negociação. Devolve (desconto, motivo) com desconto em 2 casas.
+    Sem desconto informado devolve (0.00, ''). Levanta ValueError com mensagem para o usuário.
+    """
+    texto = str(bruto or '').strip().replace(',', '.')
+    if not texto:
+        return Decimal('0.00'), ''
+    if len(texto) > 20:
+        raise ValueError("Valor de desconto inválido.")
+    try:
+        desconto = Decimal(texto)
+    except InvalidOperation:
+        raise ValueError("Valor de desconto inválido.")
+    if not desconto.is_finite() or desconto < Decimal('0.00'):
+        raise ValueError("O desconto deve ser um valor positivo.")
+    if desconto > Decimal('99999999.99'):
+        raise ValueError("Valor de desconto inválido.")
+    desconto = desconto.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+    if desconto == Decimal('0.00'):
+        return Decimal('0.00'), ''
+    if not _pode_dar_desconto_crediario(user):
+        raise ValueError("Apenas o proprietário ou administrador pode conceder desconto na negociação.")
+    if desconto > Decimal(str(saldo_maximo)) + Decimal('0.05'):
+        raise ValueError(f"O desconto (R$ {desconto:.2f}) excede o saldo devedor (R$ {Decimal(str(saldo_maximo)):.2f}).")
+    motivo = str(motivo_bruto or '').strip()[:LIMITE_MOTIVO_DESCONTO]
+    if not motivo:
+        raise ValueError("Informe o motivo do desconto concedido.")
+    return desconto, motivo
+
+
 @login_required
 @requer_modulo('modulo_vendas_pdv')
 def registrar_adiantamento_venda(request, pk):
@@ -4163,6 +4206,15 @@ def registrar_adiantamento_venda(request, pk):
 
         pagamentos_para_registrar = []
 
+        try:
+            desconto_neg, motivo_desconto = _ler_desconto_negociacao(
+                request.user, request.POST.get('desconto_negociacao'),
+                request.POST.get('motivo_desconto'), saldo_devedor
+            )
+        except ValueError as e:
+            messages.error(request, str(e))
+            return redirect('detalhe_venda', pk=pk)
+
         if modo_pagamento == 'MULTIPLO':
             pagamentos_json = request.POST.get('pagamentos_adiantamento_json') or request.POST.get('pagamentos_multiplos_json') or ''
             try:
@@ -4190,10 +4242,10 @@ def registrar_adiantamento_venda(request, pk):
                             'observacoes': obs_item
                         })
 
-                if soma_multiplo <= Decimal('0.00'):
+                if soma_multiplo <= Decimal('0.00') and desconto_neg <= Decimal('0.00'):
                     raise ValueError("O valor total do adiantamento deve ser maior que zero.")
 
-                if soma_multiplo > saldo_devedor + Decimal('0.05'):
+                if soma_multiplo + desconto_neg > saldo_devedor + Decimal('0.05'):
                     raise ValueError(f"O valor total do adiantamento (R$ {soma_multiplo:.2f}) excede o saldo restante da venda (R$ {saldo_devedor:.2f}).")
 
             except Exception as e:
@@ -4202,23 +4254,24 @@ def registrar_adiantamento_venda(request, pk):
 
         else:
             # Modo Simples (Forma Única)
-            valor_str = request.POST.get('valor', '0').replace(',', '.')
+            valor_str = (request.POST.get('valor') or '0').replace(',', '.')
             forma = request.POST.get('forma_pagamento', 'DINHEIRO').upper().strip()
             if forma not in ['DINHEIRO', 'PIX', 'DEBITO', 'CREDITO', 'CHEQUE', 'OUTRO']:
                 forma = 'DINHEIRO'
 
             try:
                 valor_adic = Decimal(valor_str)
-                if valor_adic <= Decimal('0.00'):
+                if valor_adic < Decimal('0.00') or (valor_adic == Decimal('0.00') and desconto_neg <= Decimal('0.00')):
                     raise ValueError("O valor do adiantamento deve ser maior que zero.")
-                if valor_adic > saldo_devedor + Decimal('0.05'):
-                    raise ValueError(f"O valor informado (R$ {valor_adic:.2f}) excede o saldo restante da venda (R$ {saldo_devedor:.2f}).")
+                if valor_adic + desconto_neg > saldo_devedor + Decimal('0.05'):
+                    raise ValueError(f"O valor informado (R$ {valor_adic + desconto_neg:.2f}, já com o desconto) excede o saldo restante da venda (R$ {saldo_devedor:.2f}).")
 
-                pagamentos_para_registrar.append({
-                    'forma': forma,
-                    'valor': valor_adic,
-                    'observacoes': observacoes
-                })
+                if valor_adic > Decimal('0.00'):
+                    pagamentos_para_registrar.append({
+                        'forma': forma,
+                        'valor': valor_adic,
+                        'observacoes': observacoes
+                    })
             except Exception as e:
                 messages.error(request, f"Valor inválido para adiantamento: {e}")
                 return redirect('detalhe_venda', pk=pk)
@@ -4246,10 +4299,24 @@ def registrar_adiantamento_venda(request, pk):
                 )
                 ultimo_pg_id = novo_pg.pk
 
+            # Desconto de negociação: abatimento da dívida sem entrada de dinheiro
+            if desconto_neg > Decimal('0.00'):
+                PagamentoVenda.objects.create(
+                    empresa=empresa,
+                    venda=venda,
+                    tipo='DESCONTO',
+                    forma_pagamento='DESCONTO',
+                    valor=desconto_neg,
+                    data_pagamento=dt_pagamento,
+                    usuario=request.user,
+                    observacoes=f"Desconto na negociação: {motivo_desconto}"
+                )
+
             # Se a venda possui parcelas (Crediário), amortiza as pendentes em ordem
             parcelas_pendentes = venda.parcelas.filter(status__in=['PENDENTE', 'ATRASADO']).order_by('data_vencimento', 'numero_parcela')
             if parcelas_pendentes.exists():
-                restante_amortizar = total_adiantado
+                restante_amortizar = total_adiantado + desconto_neg
+                desconto_restante = desconto_neg
                 for p in parcelas_pendentes:
                     if restante_amortizar <= Decimal('0.00'):
                         break
@@ -4257,12 +4324,23 @@ def registrar_adiantamento_venda(request, pk):
                     if saldo_parcela <= Decimal('0.00'):
                         continue
 
-                    abater = min(restante_amortizar, saldo_parcela)
+                    abater_total = min(restante_amortizar, saldo_parcela)
+                    # O desconto abate primeiro as parcelas mais antigas; o resto é dinheiro recebido.
+                    abater_desc = min(desconto_restante, abater_total)
+                    abater = abater_total - abater_desc
+                    if abater_desc > Decimal('0.00'):
+                        p.valor_parcela = Decimal(str(p.valor_parcela)) - abater_desc
+                        p.desconto_concedido = Decimal(str(p.desconto_concedido)) + abater_desc
+                        desconto_restante -= abater_desc
                     p.valor_pago = Decimal(str(p.valor_pago)) + abater
                     if p.valor_pago >= Decimal(str(p.valor_parcela)) - Decimal('0.01'):
                         p.status = 'PAGO'
                         p.data_pagamento = dt_pagamento
                     p.save()
+                    restante_amortizar -= abater_total
+
+                    if abater <= Decimal('0.00'):
+                        continue
 
                     # Registra PagamentoCrediario para manter relatórios de crediário 100% conciliados
                     forma_rec = pagamentos_para_registrar[0]['forma'] if len(pagamentos_para_registrar) == 1 else 'OUTRO'
@@ -4278,7 +4356,6 @@ def registrar_adiantamento_venda(request, pk):
                         usuario=request.user,
                         observacoes=f"Adiantamento recebido na Venda {venda.codigo_venda}"
                     )
-                    restante_amortizar -= abater
 
                 # Atualiza status da venda
                 todas_parcelas = venda.parcelas.all()
@@ -4295,7 +4372,10 @@ def registrar_adiantamento_venda(request, pk):
 
             venda.save()
 
-            messages.success(request, f"Adiantamento de R$ {total_adiantado:.2f} registrado com sucesso!")
+            if desconto_neg > Decimal('0.00'):
+                messages.success(request, f"Recebimento de R$ {total_adiantado:.2f} com desconto de R$ {desconto_neg:.2f} registrado com sucesso!")
+            else:
+                messages.success(request, f"Adiantamento de R$ {total_adiantado:.2f} registrado com sucesso!")
             if ultimo_pg_id:
                 return redirect(f"{reverse('detalhe_venda', kwargs={'pk': pk})}?comprovante_pg={ultimo_pg_id}")
             return redirect('detalhe_venda', pk=pk)
@@ -4349,7 +4429,7 @@ def cancelar_venda(request, pk):
             return redirect('detalhe_venda', pk=pk)
 
         # Checa se alguma parcela já foi paga no crediário ou se há adiantamentos registrados
-        if venda.parcelas.filter(valor_pago__gt=0).exists() or venda.pagamentos.filter(tipo__in=['ADIANTAMENTO', 'PARCELA']).exists():
+        if venda.parcelas.filter(valor_pago__gt=0).exists() or venda.pagamentos.filter(tipo__in=['ADIANTAMENTO', 'PARCELA', 'DESCONTO']).exists():
             messages.error(request, "Não é possível cancelar uma venda que já possui parcelas amortizadas, pagas ou adiantamentos registrados.")
             return redirect('detalhe_venda', pk=pk)
 
@@ -4618,43 +4698,70 @@ def baixar_parcela(request, pk):
     if request.method == 'POST':
         form = ReceberPagamentoForm(request.POST)
         if form.is_valid():
-            valor_recebido = form.cleaned_data['valor_recebido']
+            valor_recebido = form.cleaned_data.get('valor_recebido') or Decimal('0.00')
             forma_pagamento = form.cleaned_data['forma_pagamento']
             data_recebimento = form.cleaned_data['data_recebimento']
             observacoes = form.cleaned_data['observacoes']
 
-            saldo_restante = round(float(conta.valor_parcela) - float(conta.valor_pago), 2)
-            if float(valor_recebido) > saldo_restante + 0.01:
-                messages.error(request, f"O valor informado (R$ {valor_recebido:.2f}) excede o saldo devedor da parcela (R$ {saldo_restante:.2f}).")
+            saldo_dec = Decimal(str(conta.valor_parcela)) - Decimal(str(conta.valor_pago))
+            saldo_restante = round(float(saldo_dec), 2)
+
+            try:
+                desconto_neg, motivo_desconto = _ler_desconto_negociacao(
+                    request.user, form.cleaned_data.get('desconto_negociacao'),
+                    form.cleaned_data.get('motivo_desconto'), saldo_dec
+                )
+            except ValueError as e:
+                messages.error(request, str(e))
+                return redirect(request.POST.get('next') or 'painel_crediario')
+
+            if float(valor_recebido) + float(desconto_neg) > saldo_restante + 0.01:
+                messages.error(request, f"O valor informado (R$ {valor_recebido + desconto_neg:.2f}, já com o desconto) excede o saldo devedor da parcela (R$ {saldo_restante:.2f}).")
                 next_url = request.POST.get('next')
                 if next_url:
                     return redirect(next_url)
                 return redirect('painel_crediario')
 
             with transaction.atomic():
-                PagamentoCrediario.objects.create(
-                    empresa=empresa,
-                    conta=conta,
-                    valor_recebido=valor_recebido,
-                    forma_pagamento=forma_pagamento,
-                    data_recebimento=timezone.now(),
-                    usuario=request.user,
-                    observacoes=observacoes
-                )
+                if valor_recebido > Decimal('0.00'):
+                    PagamentoCrediario.objects.create(
+                        empresa=empresa,
+                        conta=conta,
+                        valor_recebido=valor_recebido,
+                        forma_pagamento=forma_pagamento,
+                        data_recebimento=timezone.now(),
+                        usuario=request.user,
+                        observacoes=observacoes
+                    )
 
-                PagamentoVenda.objects.create(
-                    empresa=empresa,
-                    venda=conta.venda,
-                    tipo='PARCELA',
-                    forma_pagamento=forma_pagamento if forma_pagamento in [f[0] for f in PagamentoVenda.FORMAS_PAGAMENTO] else 'OUTRO',
-                    valor=valor_recebido,
-                    data_pagamento=timezone.now(),
-                    usuario=request.user,
-                    observacoes=f"Baixa da parcela {conta.numero_parcela}/{conta.total_parcelas}" + (f": {observacoes}" if observacoes else "")
-                )
+                    PagamentoVenda.objects.create(
+                        empresa=empresa,
+                        venda=conta.venda,
+                        tipo='PARCELA',
+                        forma_pagamento=forma_pagamento if forma_pagamento in [f[0] for f in PagamentoVenda.FORMAS_PAGAMENTO] else 'OUTRO',
+                        valor=valor_recebido,
+                        data_pagamento=timezone.now(),
+                        usuario=request.user,
+                        observacoes=f"Baixa da parcela {conta.numero_parcela}/{conta.total_parcelas}" + (f": {observacoes}" if observacoes else "")
+                    )
 
-                conta.valor_pago = round(float(conta.valor_pago) + float(valor_recebido), 2)
-                if conta.valor_pago >= float(conta.valor_parcela) - 0.01:
+                if desconto_neg > Decimal('0.00'):
+                    PagamentoVenda.objects.create(
+                        empresa=empresa,
+                        venda=conta.venda,
+                        tipo='DESCONTO',
+                        forma_pagamento='DESCONTO',
+                        valor=desconto_neg,
+                        data_pagamento=timezone.now(),
+                        usuario=request.user,
+                        observacoes=f"Desconto na negociação da parcela {conta.numero_parcela}/{conta.total_parcelas}: {motivo_desconto}"
+                    )
+                    # O saldo passa a ser valor_parcela - valor_pago; o desconto reduz o valor devido.
+                    conta.valor_parcela = Decimal(str(conta.valor_parcela)) - desconto_neg
+                    conta.desconto_concedido = Decimal(str(conta.desconto_concedido)) + desconto_neg
+
+                conta.valor_pago = Decimal(str(conta.valor_pago)) + valor_recebido
+                if conta.valor_pago >= Decimal(str(conta.valor_parcela)) - Decimal('0.01'):
                     conta.status = 'PAGO'
                     conta.data_pagamento = timezone.now()
                 conta.save()
@@ -4668,7 +4775,15 @@ def baixar_parcela(request, pk):
                     venda.status_pagamento = 'PARCIAL'
                 venda.save()
 
-                messages.success(request, f"Recebimento de R$ {valor_recebido:.2f} registrado com sucesso para a parcela de {conta.cliente.nome}!")
+                if desconto_neg > Decimal('0.00'):
+                    messages.success(request, f"Recebimento de R$ {valor_recebido:.2f} com desconto de R$ {desconto_neg:.2f} registrado para a parcela de {conta.cliente.nome}!")
+                else:
+                    messages.success(request, f"Recebimento de R$ {valor_recebido:.2f} registrado com sucesso para a parcela de {conta.cliente.nome}!")
+        else:
+            erros = []
+            for campo, lista in form.errors.items():
+                erros.extend(str(e) for e in lista)
+            messages.error(request, "Não foi possível registrar o recebimento: " + " ".join(erros))
 
     next_url = request.POST.get('next')
     if next_url:

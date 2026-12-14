@@ -169,6 +169,12 @@
                             <span class="small text-muted">Total Pago até agora:</span>
                             <span class="fw-bold text-success">R$ {{ venda.total_pago|floatformat:2 }}</span>
                         </div>
+                        {% if venda.total_desconto_negociacao > 0 %}
+                        <div class="d-flex justify-content-between align-items-center mb-1">
+                            <span class="small text-muted">&nbsp;&nbsp;↳ inclui desconto na negociação:</span>
+                            <span class="small fw-semibold text-warning-emphasis">R$ {{ venda.total_desconto_negociacao|floatformat:2 }}</span>
+                        </div>
+                        {% endif %}
                         <div class="d-flex justify-content-between align-items-center mb-1">
                             <span class="small text-muted">Saldo Devedor Restante:</span>
                             <span class="fw-bold {% if venda.saldo_restante > 0 %}text-danger{% else %}text-muted{% endif %}">
@@ -236,6 +242,10 @@
                                         <span class="badge bg-primary-subtle text-primary border border-primary-subtle">
                                             <i class="bi bi-box-arrow-in-right me-1"></i>Inicial / Entrada
                                         </span>
+                                    {% elif pg.tipo == 'DESCONTO' %}
+                                        <span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle">
+                                            <i class="bi bi-tag-fill me-1"></i>Desconto
+                                        </span>
                                     {% else %}
                                         <span class="badge bg-info-subtle text-info-emphasis border border-info-subtle">
                                             <i class="bi bi-check2-circle me-1"></i>Baixa Parcela
@@ -254,12 +264,14 @@
                                     </span>
                                 </td>
                                 <td class="small text-muted">{{ pg.usuario.get_full_name|default:pg.usuario.username|default:"-" }}</td>
-                                <td class="text-end fw-bold text-success fs-6">R$ {{ pg.valor|floatformat:2 }}</td>
+                                <td class="text-end fw-bold fs-6 {% if pg.tipo == 'DESCONTO' %}text-warning-emphasis{% else %}text-success{% endif %}">R$ {{ pg.valor|floatformat:2 }}</td>
                                 <td class="small text-muted">{{ pg.observacoes|default:"-" }}</td>
                                 <td class="text-center d-print-none">
+                                    {% if pg.tipo != 'DESCONTO' %}
                                     <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2" onclick="imprimirCupomAdiantamento({{ pg.id }})" title="Imprimir Comprovante Térmico deste Pagamento">
                                         <i class="bi bi-printer me-1"></i> Recibo
                                     </button>
+                                    {% endif %}
                                 </td>
                             </tr>
                             {% endfor %}
@@ -787,7 +799,7 @@
                                 <label class="form-label fw-semibold">Valor do Adiantamento (R$) <span class="text-danger">*</span></label>
                                 <div class="input-group">
                                     <span class="input-group-text bg-light text-success fw-bold">R$</span>
-                                    <input type="number" name="valor" id="inputAdValor" class="form-control form-control-lg fw-bold text-success" step="0.01" min="0.01" max="{{ venda.saldo_restante|stringformat:'.2f' }}" placeholder="0,00" value="{{ venda.saldo_restante|stringformat:'.2f' }}">
+                                    <input type="number" name="valor" id="inputAdValor" class="form-control form-control-lg fw-bold text-success" step="0.01" min="0" max="{{ venda.saldo_restante|stringformat:'.2f' }}" placeholder="0,00" value="{{ venda.saldo_restante|stringformat:'.2f' }}">
                                 </div>
                                 <div class="d-flex flex-wrap gap-1 mt-2">
                                     <button type="button" class="btn btn-sm btn-outline-success btn-atalho-ad" data-val="{{ venda.saldo_restante|stringformat:'.2f' }}">
@@ -825,6 +837,25 @@
                             <i class="bi bi-plus-lg me-1"></i> Adicionar Outro Meio
                         </button>
                     </div>
+
+                    {% if request.user.is_superuser or request.user.userprofile.e_dono %}
+                    <!-- DESCONTO DE NEGOCIAÇÃO (somente proprietário / administrador) -->
+                    <div class="border border-warning-subtle bg-warning-subtle rounded-3 p-3 mb-3" id="blocoDescontoAd">
+                        <div class="fw-semibold small mb-2"><i class="bi bi-tag-fill text-warning me-1"></i>Desconto na negociação (opcional)</div>
+                        <div class="row g-2">
+                            <div class="col-12 col-md-4">
+                                <div class="input-group">
+                                    <span class="input-group-text">R$</span>
+                                    <input type="number" name="desconto_negociacao" id="inputAdDesconto" class="form-control fw-bold" step="0.01" min="0" max="{{ venda.saldo_restante|stringformat:'.2f' }}" placeholder="0,00" aria-label="Desconto na negociação (R$)">
+                                </div>
+                            </div>
+                            <div class="col-12 col-md-8">
+                                <input type="text" name="motivo_desconto" id="inputAdMotivo" class="form-control" maxlength="200" placeholder="Motivo do desconto (obrigatório se houver desconto)" aria-label="Motivo do desconto">
+                            </div>
+                        </div>
+                        <div class="small text-muted mt-2" id="adResumoDesconto">O desconto abate a dívida sem entrar como dinheiro recebido.</div>
+                    </div>
+                    {% endif %}
 
                     <!-- DATA E OBSERVAÇÕES -->
                     <div class="row g-3">
@@ -959,7 +990,7 @@ function adicionarLinhaAdiantamento(formaPadrao, valorPadrao) {
 function recalcularMultiploAdiantamento() {
     const container = document.getElementById('containerLinhasAdiantamento');
     const linhas = container.querySelectorAll('.linha-ad-multiplo');
-    const saldoRestante = parseFloat(document.getElementById('ad_txtSaldoRestante')?.dataset.saldo || 0);
+    const saldoRestante = Math.max(0, parseFloat(document.getElementById('ad_txtSaldoRestante')?.dataset.saldo || 0) - descontoAdAtual());
     const badge = document.getElementById('adBadgeStatusMultiplo');
     const hiddenJson = document.getElementById('ad_pagamentos_json');
 
@@ -990,13 +1021,41 @@ function recalcularMultiploAdiantamento() {
     }
 }
 
+// Desconto de negociação digitado (0 quando o campo não existe: usuário sem permissão).
+function descontoAdAtual() {
+    const el = document.getElementById('inputAdDesconto');
+    const v = el ? parseFloat(el.value || 0) : 0;
+    return (isFinite(v) && v > 0) ? v : 0;
+}
+
+function atualizarResumoDescontoAd() {
+    const resumo = document.getElementById('adResumoDesconto');
+    if (!resumo) return;
+    const saldo = parseFloat(document.getElementById('ad_txtSaldoRestante')?.dataset.saldo || 0);
+    let desc = descontoAdAtual();
+    if (desc > saldo) {
+        desc = saldo;
+        document.getElementById('inputAdDesconto').value = saldo.toFixed(2);
+    }
+    const liquido = Math.max(0, saldo - desc);
+    const inputVal = document.getElementById('inputAdValor');
+    if (inputVal && parseFloat(inputVal.value || 0) > liquido) { inputVal.value = liquido.toFixed(2); }
+    resumo.textContent = desc > 0
+        ? `Saldo R$ ${saldo.toFixed(2)} − desconto R$ ${desc.toFixed(2)} = a receber R$ ${liquido.toFixed(2)}`
+        : 'O desconto abate a dívida sem entrar como dinheiro recebido.';
+    if (typeof recalcularMultiploAdiantamento === 'function') { recalcularMultiploAdiantamento(); }
+}
+
 document.addEventListener('DOMContentLoaded', function () {
+    const inpDescAd = document.getElementById('inputAdDesconto');
+    if (inpDescAd) { inpDescAd.addEventListener('input', atualizarResumoDescontoAd); }
+
     // Atalhos de valor rápido
     document.querySelectorAll('.btn-atalho-ad').forEach(btn => {
         btn.addEventListener('click', function () {
             const val = parseFloat(this.dataset.val || 0);
             const input = document.getElementById('inputAdValor');
-            const saldoMax = parseFloat(document.getElementById('ad_txtSaldoRestante')?.dataset.saldo || 0);
+            const saldoMax = Math.max(0, parseFloat(document.getElementById('ad_txtSaldoRestante')?.dataset.saldo || 0) - descontoAdAtual());
             if (this.dataset.val.includes('.')) {
                 // valor fixo ou quitar
                 input.value = Math.min(val, saldoMax).toFixed(2);
@@ -1013,11 +1072,18 @@ document.addEventListener('DOMContentLoaded', function () {
     if (formAd) {
         formAd.addEventListener('submit', function (e) {
             const modo = document.getElementById('ad_modo_pagamento').value;
-            const saldo = parseFloat(document.getElementById('ad_txtSaldoRestante')?.dataset.saldo || 0);
+            const descAd = descontoAdAtual();
+            const saldo = Math.max(0, parseFloat(document.getElementById('ad_txtSaldoRestante')?.dataset.saldo || 0) - descAd);
+
+            if (descAd > 0 && !(document.getElementById('inputAdMotivo')?.value || '').trim()) {
+                alert("Informe o motivo do desconto concedido.");
+                e.preventDefault();
+                return;
+            }
 
             if (modo === 'SIMPLES') {
                 const val = parseFloat(document.getElementById('inputAdValor').value || 0);
-                if (val <= 0) {
+                if (val <= 0 && descAd <= 0) {
                     alert("Informe um valor maior que zero para o adiantamento.");
                     e.preventDefault();
                     return;
@@ -1030,13 +1096,13 @@ document.addEventListener('DOMContentLoaded', function () {
             } else {
                 recalcularMultiploAdiantamento();
                 const lista = JSON.parse(document.getElementById('ad_pagamentos_json').value || '[]');
-                if (lista.length === 0) {
+                if (lista.length === 0 && descAd <= 0) {
                     alert("Informe ao menos um valor válido nas formas combinadas.");
                     e.preventDefault();
                     return;
                 }
                 const soma = lista.reduce((acc, item) => acc + item.valor, 0);
-                if (soma <= 0) {
+                if (soma <= 0 && descAd <= 0) {
                     alert("O valor total deve ser maior que zero.");
                     e.preventDefault();
                     return;
