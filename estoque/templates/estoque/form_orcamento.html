@@ -59,17 +59,21 @@
                     <div class="card-body">
                         <h5 class="fw-bold mb-3">Itens</h5>
                         <div class="row g-2 align-items-end mb-3">
-                            <div class="col-12 col-md-6">
+                            <div class="col-12 col-md-4">
                                 <label for="selProduto" class="form-label small text-muted mb-1">Produto</label>
                                 <select id="selProduto" class="form-select" placeholder="Buscar produto..."></select>
                             </div>
-                            <div class="col-4 col-md-2">
+                            <div class="col-3 col-md-2">
                                 <label for="inpQtd" class="form-label small text-muted mb-1">Qtd</label>
                                 <input type="number" id="inpQtd" class="form-control" min="1" step="1" value="1">
                             </div>
-                            <div class="col-5 col-md-2">
-                                <label for="inpPreco" class="form-label small text-muted mb-1">Preço (R$)</label>
+                            <div class="col-4 col-md-2">
+                                <label for="inpPreco" class="form-label small text-muted mb-1">Preço unit. (R$)</label>
                                 <input type="number" id="inpPreco" class="form-control" min="0" step="0.0001" value="0.00">
+                            </div>
+                            <div class="col-5 col-md-2">
+                                <label for="inpTotalItem" class="form-label small text-muted mb-1" title="Use quando o preço unitário for uma dízima (ex.: dúzia de R$ 496 vendida por unidade)">Total do item (R$)</label>
+                                <input type="number" id="inpTotalItem" class="form-control" min="0" step="0.01" placeholder="opcional">
                             </div>
                             <div class="col-3 col-md-2 d-grid">
                                 <button type="button" id="btnAdicionar" class="btn btn-primary"><i class="bi bi-plus-lg"></i></button>
@@ -79,7 +83,7 @@
                         <div class="table-responsive">
                             <table class="table align-middle mb-0">
                                 <thead class="table-light">
-                                    <tr><th>Produto</th><th style="width:110px">Qtd</th><th style="width:140px">Preço unit.</th><th class="text-end" style="width:130px">Subtotal</th><th style="width:50px"></th></tr>
+                                    <tr><th>Produto</th><th style="width:110px">Qtd</th><th style="width:140px">Preço unit.</th><th style="width:150px">Total do item</th><th style="width:50px"></th></tr>
                                 </thead>
                                 <tbody id="corpoItens"></tbody>
                             </table>
@@ -145,7 +149,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
     const $ = id => document.getElementById(id);
     const selCliente = $('selCliente'), inpNomeAvulso = $('inpNomeAvulso'), inpValidade = $('inpValidade');
-    const selProduto = $('selProduto'), inpQtd = $('inpQtd'), inpPreco = $('inpPreco');
+    const selProduto = $('selProduto'), inpQtd = $('inpQtd'), inpPreco = $('inpPreco'), inpTotalItem = $('inpTotalItem');
     const inpDesconto = $('inpDesconto'), inpAdicional = $('inpAdicional'), inpDescAdicional = $('inpDescAdicional');
     const inpObs = $('inpObs'), corpo = $('corpoItens'), vazio = $('vazioItens');
     const erroJs = $('erroJs');
@@ -170,12 +174,17 @@ document.addEventListener('DOMContentLoaded', function () {
     inpDescAdicional.value = estado.descricao_adicional || '';
     inpObs.value = estado.observacoes || '';
 
-    let itens = (estado.itens || []).map(i => ({
-        produto_id: i.produto_id,
-        nome: i.nome || '',
-        quantidade: parseInt(i.quantidade, 10) || 1,
-        preco_unitario: arred4(i.preco_unitario)
-    }));
+    // preco_exato (opcional): preço sem arredondar derivado de um "Total do item" informado.
+    // Quando existe, o subtotal do item é qtd x preco_exato (centavos certos em preço quebrado).
+    let itens = (estado.itens || []).map(i => {
+        const q = parseInt(i.quantidade, 10) || 1;
+        const p = arred4(i.preco_unitario);
+        const it = {produto_id: i.produto_id, nome: i.nome || '', quantidade: q, preco_unitario: p, preco_exato: null};
+        const bruto = (i.total_item !== undefined && i.total_item !== null && i.total_item !== '') ? i.total_item : i.subtotal;
+        const tot = (bruto === undefined || bruto === null || bruto === '') ? NaN : Number(bruto);
+        if (isFinite(tot) && Math.abs(arred(q * p) - arred(tot)) > 0.001) { it.preco_exato = tot / q; }
+        return it;
+    });
 
     // Opções do seletor de produtos (textContent evita injeção de HTML)
     const optVazia = document.createElement('option');
@@ -191,8 +200,17 @@ document.addEventListener('DOMContentLoaded', function () {
 
     selProduto.addEventListener('change', function () {
         const p = porId[this.value];
+        inpTotalItem.value = '';
         if (p) { inpPreco.value = Number(p.preco_venda) > 0 ? precoInput(p.preco_venda) : ''; }
     });
+    // "Total do item" no formulário de adição: o total vale e o unitário é calculado.
+    function precoPeloTotalAdd() {
+        const tot = arred(inpTotalItem.value), q = parseInt(inpQtd.value, 10);
+        if (inpTotalItem.value !== '' && q > 0 && isFinite(tot)) { inpPreco.value = precoInput(arred4(tot / q)); }
+    }
+    inpTotalItem.addEventListener('input', precoPeloTotalAdd);
+    inpQtd.addEventListener('input', precoPeloTotalAdd);
+    inpPreco.addEventListener('input', () => { inpTotalItem.value = ''; });
 
     selCliente.addEventListener('change', function () {
         inpNomeAvulso.disabled = !!this.value;
@@ -200,7 +218,8 @@ document.addEventListener('DOMContentLoaded', function () {
     });
     inpNomeAvulso.disabled = !!selCliente.value;
 
-    function subtotal() { return itens.reduce((a, i) => a + arred(i.quantidade * i.preco_unitario), 0); }
+    function subItem(it) { return arred(it.quantidade * (it.preco_exato != null ? it.preco_exato : it.preco_unitario)); }
+    function subtotal() { return itens.reduce((a, i) => a + subItem(i), 0); }
 
     function recalcular() {
         const sub = arred(subtotal());
@@ -234,8 +253,10 @@ document.addEventListener('DOMContentLoaded', function () {
             inPreco.value = precoInput(it.preco_unitario);
             celula(tr).appendChild(inPreco);
 
-            const tdSub = celula(tr, 'text-end fw-semibold');
-            tdSub.textContent = brl(arred(it.quantidade * it.preco_unitario));
+            const inTotal = document.createElement('input');
+            inTotal.type = 'number'; inTotal.min = '0'; inTotal.step = '0.01'; inTotal.className = 'form-control form-control-sm text-end fw-semibold';
+            inTotal.value = subItem(it).toFixed(2);
+            celula(tr).appendChild(inTotal);
 
             const btn = document.createElement('button');
             btn.type = 'button'; btn.className = 'btn btn-sm btn-outline-danger';
@@ -245,14 +266,27 @@ document.addEventListener('DOMContentLoaded', function () {
             btn.addEventListener('click', () => { itens.splice(idx, 1); desenhar(); });
             celula(tr).appendChild(btn);
 
-            const atualizar = () => {
+            // Quantidade: com total informado, mantém o preço exato e recalcula o total.
+            inQtd.addEventListener('input', () => {
                 it.quantidade = Math.max(1, parseInt(inQtd.value, 10) || 1);
-                it.preco_unitario = Math.max(0, arred4(inPreco.value));
-                tdSub.textContent = brl(arred(it.quantidade * it.preco_unitario));
+                inTotal.value = subItem(it).toFixed(2);
                 recalcular();
-            };
-            inQtd.addEventListener('input', atualizar);
-            inPreco.addEventListener('input', atualizar);
+            });
+            // Preço unitário digitado: volta ao cálculo normal (qtd x preço).
+            inPreco.addEventListener('input', () => {
+                it.preco_exato = null;
+                it.preco_unitario = Math.max(0, arred4(inPreco.value));
+                inTotal.value = subItem(it).toFixed(2);
+                recalcular();
+            });
+            // Total do item digitado: o total vale; o unitário é derivado.
+            inTotal.addEventListener('input', () => {
+                const t = Math.max(0, arred(inTotal.value));
+                it.preco_exato = t / it.quantidade;
+                it.preco_unitario = arred4(it.preco_exato);
+                inPreco.value = precoInput(it.preco_unitario);
+                recalcular();
+            });
             corpo.appendChild(tr);
         });
         recalcular();
@@ -263,11 +297,19 @@ document.addEventListener('DOMContentLoaded', function () {
         const p = porId[selProduto.value];
         if (!p) { mostrarErro('Selecione um produto antes de adicionar.'); return; }
         const qtd = parseInt(inpQtd.value, 10);
-        const preco = arred4(inpPreco.value);
+        let preco = arred4(inpPreco.value);
         if (!qtd || qtd < 1) { mostrarErro('Informe uma quantidade inteira maior que zero.'); return; }
         if (preco < 0) { mostrarErro('O preço não pode ser negativo.'); return; }
-        itens.push({produto_id: p.id, nome: p.nome, quantidade: qtd, preco_unitario: preco});
+        let precoExato = null;
+        if (inpTotalItem.value.trim() !== '') {
+            const tot = arred(inpTotalItem.value);
+            if (!isFinite(tot) || tot < 0) { mostrarErro('O total do item não pode ser negativo.'); return; }
+            precoExato = tot / qtd;
+            preco = arred4(precoExato);
+        }
+        itens.push({produto_id: p.id, nome: p.nome, quantidade: qtd, preco_unitario: preco, preco_exato: precoExato});
         inpQtd.value = 1;
+        inpTotalItem.value = '';
         desenhar();
     });
 
@@ -290,7 +332,8 @@ document.addEventListener('DOMContentLoaded', function () {
             produto_id: i.produto_id,
             nome: i.nome,
             quantidade: i.quantidade,
-            preco_unitario: i.preco_unitario.toFixed(4)
+            preco_unitario: i.preco_unitario.toFixed(4),
+            total_item: i.preco_exato != null ? subItem(i).toFixed(2) : ''
         })));
     });
 

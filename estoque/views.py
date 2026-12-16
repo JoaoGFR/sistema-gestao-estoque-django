@@ -3568,7 +3568,23 @@ def registrar_venda(request):
                         if preco_unit > Decimal('9999999999'):
                             raise ValueError(f"Preço unitário inválido para o produto #{idx}.")
                         preco_unit = preco_unit.quantize(Decimal('0.0001'), rounding=ROUND_HALF_UP)
-                        subtotal_item = (preco_unit * qtd).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+
+                        # "Total do item" informado pelo vendedor (preço quebrado, ex.: dúzia 496 -> 240 un = 9.920,00):
+                        # o total é a verdade; o unitário (4 casas) é só informativo.
+                        total_bruto = item.get('total_item')
+                        if total_bruto is None or str(total_bruto).strip() == '':
+                            subtotal_item = (preco_unit * qtd).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+                            preco_exato = preco_unit
+                        else:
+                            try:
+                                total_informado = Decimal(str(total_bruto).strip().replace(',', '.'))
+                                if not total_informado.is_finite() or total_informado < 0 or total_informado > Decimal('9999999999'):
+                                    raise InvalidOperation
+                            except (InvalidOperation, ValueError):
+                                raise ValueError(f"Total inválido para o produto #{idx}.")
+                            subtotal_item = total_informado.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+                            preco_exato = subtotal_item / qtd
+                            preco_unit = preco_exato.quantize(Decimal('0.0001'), rounding=ROUND_HALF_UP)
                         subtotal_geral += subtotal_item
 
                         produto = Produto.objects.select_for_update().get(id=prod_id, empresa=empresa)
@@ -3641,7 +3657,7 @@ def registrar_venda(request):
                                     'subtotal': (
                                         # a última parte recebe o resto: soma exata do subtotal do item
                                         subtotal_item - subtotal_distribuido if restante <= 0
-                                        else (preco_unit * qtd_abater).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+                                        else (preco_exato * qtd_abater).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
                                     ),
                                     'saida_estoque': saida
                                 })
@@ -5540,7 +5556,17 @@ def _validar_dados_orcamento(request, empresa, validade_atual=None, edicao=False
         preco = _decimal_orcamento(item.get('preco_unitario'), f"preço do item #{idx}", casas=_CASAS_PRECO_ORCAMENTO)
         if preco < 0:
             raise ValueError(f"O preço do item #{idx} não pode ser negativo.")
-        sub = (preco * qtd).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+        total_bruto = item.get('total_item')
+        if total_bruto is None or str(total_bruto).strip() == '':
+            sub = (preco * qtd).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+        else:
+            # "Total do item" informado: é a verdade do item; o unitário (4 casas) é derivado.
+            sub = _decimal_orcamento(total_bruto, f"total do item #{idx}")
+            if sub < 0:
+                raise ValueError(f"O total do item #{idx} não pode ser negativo.")
+            if sub > _LIMITE_VALOR_ORCAMENTO:
+                raise ValueError(f"Valor muito alto no item #{idx}.")
+            preco = (sub / qtd).quantize(Decimal('0.0001'), rounding=ROUND_HALF_UP)
         if preco > _LIMITE_VALOR_ORCAMENTO or sub > _LIMITE_VALOR_ORCAMENTO:
             raise ValueError(f"Valor muito alto no item #{idx}.")
         subtotal += sub
@@ -5651,6 +5677,7 @@ def _estado_inicial_orcamento(orcamento):
             'nome': i.nome_exibicao,
             'quantidade': i.quantidade,
             'preco_unitario': str(i.preco_unitario),
+            'subtotal': str(i.subtotal),
         } for i in orcamento.itens.select_related('produto').all()],
     }
 
@@ -5672,6 +5699,7 @@ def _estado_a_partir_do_post(request):
                 'nome': str(i.get('nome', ''))[:150],
                 'quantidade': i.get('quantidade'),
                 'preco_unitario': i.get('preco_unitario'),
+                'total_item': i.get('total_item'),
             })
     return {
         'cliente_id': request.POST.get('cliente_id', ''),
@@ -6014,12 +6042,17 @@ def _preparar_preload_orcamento(request, empresa, orcamento_raw, estrito=True):
         if produto.saldo_total < item.quantidade:
             sem_saldo.append(f"{produto.nome}: saldo {produto.saldo_total}, orçado {item.quantidade}")
 
-        itens_payload.append({
+        dados_item = {
             'produto_id': produto.pk,
             'produto_nome': produto.nome,
             'quantidade': int(item.quantidade),
             'preco_unitario': float(preco_orc),
-        })
+        }
+        # Item orçado por "total do item" (preço quebrado): leva o total exato para o PDV.
+        calculado = (preco_orc * int(item.quantidade)).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+        if Decimal(str(item.subtotal)) != calculado:
+            dados_item['total_item'] = float(item.subtotal)
+        itens_payload.append(dados_item)
 
     if ignorados:
         messages.warning(
